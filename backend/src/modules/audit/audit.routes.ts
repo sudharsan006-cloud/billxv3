@@ -26,7 +26,31 @@ router.get(
     const { projectId, action, status, limit } = req.query as unknown as z.infer<typeof auditQuerySchema>;
     const where: Prisma.AuditLogWhereInput = {};
 
-    if (req.auth!.role !== 'ADMIN') {
+    if (req.auth!.role === 'STOREKEEPER') {
+      where.resourceType = {
+        in: [
+          'Material',
+          'MaterialStockLedger',
+          'ProjectMaterialAllocation',
+          'Equipment',
+          'EquipmentAssignment',
+          'EquipmentMaintenance',
+          'SparePart',
+          'PurchaseRequisition',
+          'PurchaseOrder',
+          'GoodsReceiptNote',
+          'Worker',
+          'ManpowerAllocation',
+          'Location',
+        ],
+      };
+      if (projectId) where.projectId = projectId;
+    } else if (req.auth!.role === 'FINANCIER') {
+      where.resourceType = {
+        in: ['RaBill', 'ProjectExpense', 'ProjectBillingConfig', 'ProjectContract', 'Project'],
+      };
+      if (projectId) where.projectId = projectId;
+    } else if (req.auth!.role !== 'ADMIN') {
       const memberships = await prisma.projectMember.findMany({
         where: { userId: req.auth!.userId },
         select: { projectId: true },

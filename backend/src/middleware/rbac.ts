@@ -63,7 +63,7 @@ export async function userHasProjectAccess(
   role: UserRole,
   projectId: string
 ): Promise<boolean> {
-  if (role === UserRole.ADMIN) {
+  if (role === UserRole.ADMIN || role === UserRole.STOREKEEPER || role === UserRole.FINANCIER) {
     return true;
   }
 

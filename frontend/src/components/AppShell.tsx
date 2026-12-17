@@ -135,7 +135,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/pool',
       label: t('nav.companyPool'),
       icon: Boxes,
-      show: can('inventory:read') || can('fleet:read') || can('manpower:read'),
+      show: can('pool:read'),
     },
     {
       to: effectiveProjectId ? `/projects/${effectiveProjectId}/boq` : '/projects',
@@ -348,6 +348,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         <main className="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto">
+          {/* Active Context Breadcrumb */}
+          <nav aria-label="Breadcrumb" className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-white px-3.5 py-2 rounded-lg border border-slate-200">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-slate-900">{t('app.name')}</span>
+              <span aria-hidden="true">/</span>
+              {location.pathname === '/pool' ? (
+                <span className="font-semibold text-amber-700">{t('nav.companyPool')}</span>
+              ) : location.pathname === '/admin' ? (
+                <span className="font-semibold text-amber-700">{t('nav.admin')}</span>
+              ) : urlProjectId && selectedProject ? (
+                <>
+                  <NavLink to="/projects" className="hover:underline">{t('nav.projects')}</NavLink>
+                  <span aria-hidden="true">/</span>
+                  <span className="font-semibold text-slate-900">{selectedProject.code} — {selectedProject.name}</span>
+                  <span aria-hidden="true">/</span>
+                  <span className="font-semibold text-amber-700">
+                    {navLinks.find((n) => location.pathname.endsWith(n.to.replace(`/projects/${effectiveProjectId}`, '')))?.label || t('workspace.activeProject')}
+                  </span>
+                </>
+              ) : (
+                <span className="font-semibold text-amber-700">{t('nav.projects')}</span>
+              )}
+            </div>
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
+              {location.pathname === '/pool' ? t('workspace.companyContext') : t('workspace.projectContext')}
+            </span>
+          </nav>
+
           {queued.filter((q) => q.status === 'CONFLICT').length > 0 && (
             <div className="mb-4 p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
               <div className="font-bold text-amber-900 text-sm">

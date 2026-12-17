@@ -5,6 +5,8 @@ export interface LedgerEntryLike {
   projectId?: string | null;
   fromProjectId?: string | null;
   toProjectId?: string | null;
+  locationId?: string | null;
+  batchNo?: string | null;
   movementType: StockMovementType | string;
   quantityDelta: number | string | { toString(): string };
   unitRate?: number | string | { toString(): string };
@@ -162,7 +164,11 @@ export function computeCompanyPoolSummary(entries: LedgerEntryLike[]): CompanyMa
       purchasedVal += cost;
     } else if (e.movementType === 'ALLOCATE') {
       allocatedOut += qty;
-    } else if (e.movementType === 'RETURN' && e.fromProjectId && !e.toProjectId) {
+    } else if (
+      (e.movementType === 'RETURN' || e.movementType === 'TRANSFER') &&
+      e.fromProjectId &&
+      !e.toProjectId
+    ) {
       returnedToCompany += qty;
     } else if (!e.projectId && e.movementType === 'RECONCILIATION_ADJ') {
       reconciled += Number(e.quantityDelta) || 0;
@@ -193,6 +199,7 @@ export function computeProjectPoolMaterialSummary(
   let siteReceivedQty = 0;
   let consumedQty = 0;
   let returnedQty = 0;
+  let transferredOutQty = 0;
   let wastedQty = 0;
   let reconciledDelta = 0;
 
@@ -215,6 +222,13 @@ export function computeProjectPoolMaterialSummary(
       case 'GRN_RECEIPT':
         if (e.projectId === projectId) directReceivedQty += absQty;
         break;
+      case 'TRANSFER':
+        if (e.toProjectId === projectId) {
+          directReceivedQty += absQty;
+        } else if (e.fromProjectId === projectId) {
+          transferredOutQty += absQty;
+        }
+        break;
       case 'SITE_ISSUE':
         if (e.projectId === projectId) consumedQty += absQty;
         break;
@@ -231,7 +245,9 @@ export function computeProjectPoolMaterialSummary(
   }
 
   const receivedQty = r3(directReceivedQty + siteReceivedQty);
-  const remainingQty = r3(receivedQty - consumedQty - returnedQty - wastedQty + reconciledDelta);
+  const remainingQty = r3(
+    receivedQty - consumedQty - returnedQty - transferredOutQty - wastedQty + reconciledDelta
+  );
   const deliveryDiscrepancyQty = allocatedQty > 0 ? r3(allocatedQty - siteReceivedQty) : 0;
 
   return {
@@ -258,4 +274,12 @@ export function determineGrnQualityStatus(
   if (acceptedQty <= 0 && rejectedQty > 0) return QualityStatus.REJECTED;
   if (rejectedQty > 0 || acceptedQty < deliveredQty) return QualityStatus.PARTIAL;
   return QualityStatus.ACCEPTED;
+}
+
+export function computeSparePartStock(
+  entries: Array<{ quantityDelta: number | string | { toString(): string } }>,
+  fallbackStockQty = 0
+): number {
+  if (!entries || entries.length === 0) return r2(fallbackStockQty);
+  return r2(entries.reduce((sum, e) => sum + (Number(e.quantityDelta) || 0), 0));
 }

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { ReportStatus, StockMovementType } from '@prisma/client';
 import { prisma } from '../../config/prisma';
+import { lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
 import {
@@ -12,7 +13,11 @@ import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { PREDEFINED_SITE_PHRASES } from '../site-reports/siteReports.routes';
-import { normalizeLedgerDelta } from '../inventory/inventoryLedger';
+import {
+  computeProjectPoolMaterialSummary,
+  computeStockSummary,
+  normalizeLedgerDelta,
+} from '../inventory/inventoryLedger';
 
 const router = Router();
 
@@ -44,11 +49,23 @@ router.get(
         orderBy: { itemNo: 'asc' },
       }),
       prisma.material.findMany({
-        where: { projectId },
+        where: {
+          OR: [
+            { projectId },
+            {
+              projectId: null,
+              stockLedger: {
+                some: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
+              },
+            },
+          ],
+        },
         select: { id: true, code: true, name: true, nameTa: true, unit: true, standardRate: true },
       }),
       prisma.equipment.findMany({
-        where: { projectId },
+        where: {
+          OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
+        },
         select: { id: true, assetCode: true, name: true, hourlyRate: true },
       }),
       prisma.workerRole.findMany({
@@ -279,20 +296,50 @@ router.post(
             continue;
           }
           const movementType = String(p.movementType || 'SITE_ISSUE') as StockMovementType;
-          const delta = normalizeLedgerDelta(movementType, Number(p.quantity));
-          const created = await prisma.materialStockLedger.create({
-            data: {
-              projectId,
-              materialId: String(p.materialId),
-              boqItemId: (p.boqItemId as string) || null,
-              movementType,
-              quantityDelta: delta,
-              unitRate: Number(p.unitRate || 0),
-              totalCost: Math.round(Math.abs(delta) * Number(p.unitRate || 0) * 100) / 100,
-              remarks: (p.remarks as string) || 'Synced from offline mobile queue',
-              recordedById: req.auth!.userId,
-              clientSyncId: m.clientSyncId,
-            },
+          const qty = Number(p.quantity);
+          const delta = normalizeLedgerDelta(movementType, qty);
+          const created = await runLockedTransaction(async (tx) => {
+            await lockRowForUpdate(tx, 'Material', String(p.materialId));
+            const matWithLedger = await tx.material.findFirst({
+              where: { id: String(p.materialId), OR: [{ projectId }, { projectId: null }] },
+              include: { stockLedger: true },
+            });
+            if (!matWithLedger) throw new Error('Material not found in project or company pool.');
+
+            const isPool = matWithLedger.projectId === null;
+            const poolSum = computeProjectPoolMaterialSummary(matWithLedger.stockLedger, projectId);
+            const sum = computeStockSummary(matWithLedger.stockLedger);
+            const remaining = isPool ? poolSum.remainingQty : sum.currentStock;
+
+            if (movementType === StockMovementType.SITE_RECEIPT && isPool) {
+              if (poolSum.receivedQty + qty > poolSum.allocatedQty + 0.001) {
+                throw new Error('Site receipt cannot exceed allocated quantity.');
+              }
+            }
+            const reducesStock =
+              movementType === StockMovementType.SITE_ISSUE ||
+              movementType === StockMovementType.WASTE ||
+              (isPool && movementType === StockMovementType.RETURN);
+            if (reducesStock && qty > remaining + 0.001) {
+              throw new Error(`Insufficient stock: available ${remaining}, requested ${qty}.`);
+            }
+
+            return tx.materialStockLedger.create({
+              data: {
+                projectId,
+                fromProjectId: isPool && movementType === StockMovementType.RETURN ? projectId : null,
+                toProjectId: isPool && movementType === StockMovementType.RETURN ? null : undefined,
+                materialId: String(p.materialId),
+                boqItemId: (p.boqItemId as string) || null,
+                movementType,
+                quantityDelta: delta,
+                unitRate: Number(p.unitRate || sum.avgUnitRate || matWithLedger.standardRate || 0),
+                totalCost: Math.round(Math.abs(delta) * Number(p.unitRate || sum.avgUnitRate || 0) * 100) / 100,
+                remarks: (p.remarks as string) || 'Synced from offline mobile queue',
+                recordedById: req.auth!.userId,
+                clientSyncId: m.clientSyncId,
+              },
+            });
           });
           applied.push({ clientSyncId: m.clientSyncId, id: created.id });
         } else if (m.entityType === 'MANPOWER_LOG') {

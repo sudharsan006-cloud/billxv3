@@ -9,10 +9,19 @@ import {
   Wrench,
   CheckCircle2,
   ArrowRightLeft,
+  History,
+  AlertTriangle,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { HistoryModal } from '../../components/HistoryModal';
+import {
+  BulkAllocationPanel,
+  PoolMaintenancePanel,
+  PoolMaintenanceRow,
+} from './PoolSubPanels';
 
 interface PoolMaterialRow {
   id: string;
@@ -28,18 +37,24 @@ interface PoolMaterialRow {
   returnedToCompanyQty: number;
   companyRemainingQty: number;
   avgUnitRate: number;
+  stockValue?: number;
   lowStock: boolean;
 }
 
 interface PoolEquipmentRow {
   id: string;
   assetCode: string;
+  assetType?: string;
   name: string;
   make: string | null;
   model: string | null;
   capacity: string | null;
+  registrationNumber?: string | null;
   ownership: string;
   hourlyRate: number;
+  currentMeterHours?: number;
+  serviceDue?: boolean;
+  insuranceExpiringSoon?: boolean;
   status: string;
   activeAllocation?: {
     id: string;
@@ -54,6 +69,9 @@ interface PoolEquipmentSummary {
   totalCount: number;
   allocatedCount: number;
   maintenanceCount: number;
+  brokenCount?: number;
+  idleCount?: number;
+  retiredCount?: number;
   unallocatedCount: number;
   availableCount: number;
 }
@@ -82,12 +100,14 @@ interface PoolLedgerRow {
   movementType: string;
   quantityDelta: string | number;
   totalCost: string | number;
+  batchNo?: string | null;
   isReversed?: boolean;
   reversedTransactionId?: string | null;
   remarks: string | null;
   occurredAt: string;
   material: { code: string; name: string; unit: string };
   project?: { code: string; name: string } | null;
+  location?: { code: string; name: string } | null;
 }
 
 interface ProjectOption {
@@ -96,18 +116,34 @@ interface ProjectOption {
   name: string;
 }
 
+interface LocationOption {
+  id: string;
+  code: string;
+  name: string;
+  locationType: string;
+}
+
+interface HistoryPayload {
+  kind: 'material' | 'equipment';
+  title: string;
+  rows: Array<{ id: string; label: string; detail: string; badge: string; date: string }>;
+}
+
 export function CompanyPoolPage() {
   const { t, i18n } = useTranslation();
   const { can } = useAuth();
 
-  const [tab, setTab] = useState<'materials' | 'fleet' | 'workers' | 'ledger'>('materials');
+  const [tab, setTab] = useState<'materials' | 'fleet' | 'maintenance' | 'workers' | 'ledger'>('materials');
   const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [locations, setLocations] = useState<LocationOption[]>([]);
   const [materials, setMaterials] = useState<PoolMaterialRow[]>([]);
   const [equipment, setEquipment] = useState<PoolEquipmentRow[]>([]);
+  const [maintenances, setMaintenances] = useState<PoolMaintenanceRow[]>([]);
   const [eqSummary, setEqSummary] = useState<PoolEquipmentSummary>({
     totalCount: 0,
     allocatedCount: 0,
     maintenanceCount: 0,
+    brokenCount: 0,
     unallocatedCount: 0,
     availableCount: 0,
   });
@@ -115,6 +151,18 @@ export function CompanyPoolPage() {
   const [ledger, setLedger] = useState<PoolLedgerRow[]>([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyPayload, setHistoryPayload] = useState<HistoryPayload | null>(null);
+  const [reasonInput, setReasonInput] = useState('');
+  const [confirmState, setConfirmState] = useState<{
+    open: boolean;
+    title: string;
+    message: string;
+    tone?: 'amber' | 'red';
+    withReason?: boolean;
+    onConfirm: (reason?: string) => Promise<void>;
+  }>({ open: false, title: '', message: '', onConfirm: async () => {} });
 
   const [matForm, setMatForm] = useState({
     code: '',
@@ -130,6 +178,8 @@ export function CompanyPoolPage() {
     materialId: '',
     quantity: '',
     unitRate: '',
+    locationId: '',
+    batchNo: '',
     remarks: '',
   });
 
@@ -137,12 +187,23 @@ export function CompanyPoolPage() {
     materialId: '',
     projectId: '',
     quantity: '',
+    batchNo: '',
     remarks: '',
+  });
+
+  const [transferForm, setTransferForm] = useState({
+    materialId: '',
+    fromProjectId: '',
+    toProjectId: '',
+    quantity: '',
+    reason: '',
   });
 
   const [eqForm, setEqForm] = useState({
     assetCode: '',
+    assetType: 'TIPPER_LORRY',
     name: '',
+    registrationNumber: '',
     capacity: '16 Cum',
     ownership: 'OWNED',
     hourlyRate: '1800',
@@ -173,12 +234,14 @@ export function CompanyPoolPage() {
   });
 
   const loadAll = async () => {
-    const [pRes, mRes, eRes, wRes, tRes] = await Promise.allSettled([
+    const [pRes, mRes, eRes, wRes, tRes, lRes, mtRes] = await Promise.allSettled([
       api.get('/projects'),
       api.get('/pool/materials'),
       api.get('/pool/equipment'),
       api.get('/pool/workers'),
       api.get('/pool/transactions'),
+      api.get('/pool/locations'),
+      api.get('/pool/maintenance'),
     ]);
 
     const projs: ProjectOption[] = pRes.status === 'fulfilled' ? pRes.value.data?.data || [] : [];
@@ -204,18 +267,26 @@ export function CompanyPoolPage() {
       }
     }
 
-    if (tRes.status === 'fulfilled') {
-      setLedger(tRes.value.data?.data || []);
-    }
+    if (tRes.status === 'fulfilled') setLedger(tRes.value.data?.data || []);
+    if (lRes.status === 'fulfilled') setLocations(lRes.value.data?.data || []);
+    if (mtRes.status === 'fulfilled') setMaintenances(mtRes.value.data?.data || []);
 
     if (projs.length > 0) {
       if (!allocMatForm.projectId) setAllocMatForm((f) => ({ ...f, projectId: projs[0].id }));
       if (!allocEqForm.projectId) setAllocEqForm((f) => ({ ...f, projectId: projs[0].id }));
       if (!allocWorkerForm.projectId) setAllocWorkerForm((f) => ({ ...f, projectId: projs[0].id }));
+      if (!transferForm.fromProjectId) {
+        setTransferForm((f) => ({
+          ...f,
+          fromProjectId: projs[0].id,
+          toProjectId: projs[1]?.id || '',
+        }));
+      }
     }
     if (mats.length > 0) {
       if (!receiptForm.materialId) setReceiptForm((f) => ({ ...f, materialId: mats[0].id }));
       if (!allocMatForm.materialId) setAllocMatForm((f) => ({ ...f, materialId: mats[0].id }));
+      if (!transferForm.materialId) setTransferForm((f) => ({ ...f, materialId: mats[0].id }));
     }
   };
 
@@ -251,33 +322,108 @@ export function CompanyPoolPage() {
         materialId: receiptForm.materialId,
         quantity: Number(receiptForm.quantity),
         unitRate: receiptForm.unitRate ? Number(receiptForm.unitRate) : undefined,
+        locationId: receiptForm.locationId || null,
+        batchNo: receiptForm.batchNo || null,
         remarks: receiptForm.remarks || null,
       });
       setSuccess('Purchase stock received into Company Pool.');
-      setReceiptForm((f) => ({ ...f, quantity: '', remarks: '' }));
+      setReceiptForm((f) => ({ ...f, quantity: '', batchNo: '', remarks: '' }));
       await loadAll();
     } catch (err: unknown) {
       setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Pool receipt failed.');
     }
   };
 
-  const handleAllocateMaterial = async (e: React.FormEvent) => {
+  const handleAllocateMaterial = (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setSuccess('');
-    try {
-      await api.post('/pool/materials/allocate', {
-        materialId: allocMatForm.materialId,
-        projectId: allocMatForm.projectId,
-        quantity: Number(allocMatForm.quantity),
-        remarks: allocMatForm.remarks || null,
-      });
-      setSuccess('Material allocated from Company Pool to Project.');
-      setAllocMatForm((f) => ({ ...f, quantity: '', remarks: '' }));
-      await loadAll();
-    } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Material allocation failed.');
-    }
+    const mat = materials.find((m) => m.id === allocMatForm.materialId);
+    const proj = projects.find((p) => p.id === allocMatForm.projectId);
+    const qty = Number(allocMatForm.quantity);
+    const willBeLow = mat && mat.companyRemainingQty - qty <= mat.reorderLevel;
+
+    setConfirmState({
+      open: true,
+      title: t('pool.confirmAllocTitle'),
+      message: `This will allocate ${qty} ${mat?.unit || ''} of ${mat?.name || ''} to ${proj?.code || 'project'}${willBeLow ? `. ${t('pool.lowStockWarning')}` : '; confirm?'}`,
+      tone: 'amber',
+      onConfirm: async () => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.post('/pool/materials/allocate', {
+            materialId: allocMatForm.materialId,
+            projectId: allocMatForm.projectId,
+            quantity: qty,
+            batchNo: allocMatForm.batchNo || null,
+            remarks: allocMatForm.remarks || null,
+          });
+          setSuccess('Material allocated from Company Pool to Project.');
+          setAllocMatForm((f) => ({ ...f, quantity: '', batchNo: '', remarks: '' }));
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Material allocation failed.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
+  };
+
+  const handleTransferMaterial = (e: React.FormEvent) => {
+    e.preventDefault();
+    const mat = materials.find((m) => m.id === transferForm.materialId);
+    const src = projects.find((p) => p.id === transferForm.fromProjectId);
+    const dst = projects.find((p) => p.id === transferForm.toProjectId);
+    setConfirmState({
+      open: true,
+      title: t('pool.transferMaterial'),
+      message: `Transfer ${transferForm.quantity} ${mat?.unit || ''} of ${mat?.code || ''} from ${src?.code || 'Company Pool'} to ${dst?.code || 'Company Pool'}?`,
+      tone: 'amber',
+      onConfirm: async () => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.post('/pool/materials/transfer', {
+            materialId: transferForm.materialId,
+            fromProjectId: transferForm.fromProjectId || null,
+            toProjectId: transferForm.toProjectId || null,
+            quantity: Number(transferForm.quantity),
+            reason: transferForm.reason || null,
+          });
+          setSuccess('Stock transfer recorded.');
+          setTransferForm((f) => ({ ...f, quantity: '', reason: '' }));
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Transfer failed.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
+  };
+
+  const handleBulkAllocateConfirm = (
+    items: Array<{ materialId: string; projectId: string; quantity: number; remarks?: string }>
+  ) => {
+    setConfirmState({
+      open: true,
+      title: t('pool.bulkAllocate'),
+      message: `This will allocate ${items.length} batch line item(s) from the Company Pool. Confirm?`,
+      tone: 'amber',
+      onConfirm: async () => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.post('/pool/materials/bulk-allocate', { allocations: items });
+          setSuccess(`Allocated ${items.length} material line(s) atomically.`);
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Bulk allocation failed.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
   };
 
   const handleCreateEquipment = async (e: React.FormEvent) => {
@@ -290,46 +436,97 @@ export function CompanyPoolPage() {
         hourlyRate: Number(eqForm.hourlyRate) || 0,
       });
       setSuccess('Company equipment added to central fleet.');
-      setEqForm({ assetCode: '', name: '', capacity: '16 Cum', ownership: 'OWNED', hourlyRate: '1800' });
+      setEqForm({ assetCode: '', assetType: 'TIPPER_LORRY', name: '', registrationNumber: '', capacity: '16 Cum', ownership: 'OWNED', hourlyRate: '1800' });
       await loadAll();
     } catch (err: unknown) {
       setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to register asset.');
     }
   };
 
-  const handleAllocateEquipment = async (e: React.FormEvent) => {
+  const handleAllocateEquipment = (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setSuccess('');
-    try {
-      await api.post(`/pool/equipment/${allocEqForm.equipmentId}/allocate`, {
-        projectId: allocEqForm.projectId,
-        assignedFrom: allocEqForm.assignedFrom,
-        assignedTo: allocEqForm.assignedTo || null,
-        operatorName: allocEqForm.operatorName || null,
-      });
-      setSuccess('Equipment allocated cleanly to project.');
-      setAllocEqForm((f) => ({ ...f, operatorName: '' }));
-      await loadAll();
-    } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Allocation blocked.');
-    }
+    const eq = equipment.find((x) => x.id === allocEqForm.equipmentId);
+    const proj = projects.find((p) => p.id === allocEqForm.projectId);
+    setConfirmState({
+      open: true,
+      title: t('pool.confirmAllocTitle'),
+      message: `Assign ${eq?.assetCode || ''} — ${eq?.name || ''} to ${proj?.code || ''} starting ${allocEqForm.assignedFrom}?`,
+      tone: 'amber',
+      onConfirm: async () => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.post(`/pool/equipment/${allocEqForm.equipmentId}/allocate`, {
+            projectId: allocEqForm.projectId,
+            assignedFrom: allocEqForm.assignedFrom,
+            assignedTo: allocEqForm.assignedTo || null,
+            operatorName: allocEqForm.operatorName || null,
+          });
+          setSuccess('Equipment allocated cleanly to project.');
+          setAllocEqForm((f) => ({ ...f, operatorName: '' }));
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Allocation blocked.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
   };
 
-  const handleToggleEquipmentStatus = async (equipmentId: string, nextStatus: 'ACTIVE' | 'MAINTENANCE') => {
-    setError('');
-    setSuccess('');
-    try {
-      await api.patch(`/pool/equipment/${equipmentId}/status`, { status: nextStatus });
-      setSuccess(
-        nextStatus === 'MAINTENANCE'
-          ? 'Equipment moved to MAINTENANCE and released from active project allocation.'
-          : 'Equipment marked ACTIVE and ready in Company Pool.'
-      );
-      await loadAll();
-    } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Status update failed.');
-    }
+  const handleReleaseEquipment = (eq: PoolEquipmentRow) => {
+    setConfirmState({
+      open: true,
+      title: t('pool.releaseAsset'),
+      message: `Release ${eq.assetCode} — ${eq.name} back to Available Company Pool?`,
+      tone: 'amber',
+      onConfirm: async () => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.post(`/pool/equipment/${eq.id}/release`, { reason: 'Released from Company Pool console' });
+          setSuccess(`${eq.assetCode} released to Available Pool.`);
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Release failed.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
+  };
+
+  const handleChangeEquipmentStatus = (
+    eq: PoolEquipmentRow,
+    nextStatus: 'ACTIVE' | 'MAINTENANCE' | 'BROKEN'
+  ) => {
+    setReasonInput('');
+    setConfirmState({
+      open: true,
+      title: t('pool.confirmStatusTitle'),
+      message:
+        nextStatus === 'ACTIVE'
+          ? `Mark ${eq.assetCode} as ACTIVE (Available in Company Pool)?`
+          : `Move ${eq.assetCode} to ${nextStatus}? Any active project assignment will be released.`,
+      tone: nextStatus === 'ACTIVE' ? 'amber' : 'red',
+      withReason: nextStatus !== 'ACTIVE',
+      onConfirm: async (reason) => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.patch(`/pool/equipment/${eq.id}/status`, {
+            status: nextStatus,
+            reason: reason || null,
+          });
+          setSuccess(`${eq.assetCode} updated to ${nextStatus}.`);
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Status update failed.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
   };
 
   const handleCreateWorker = async (e: React.FormEvent) => {
@@ -368,46 +565,121 @@ export function CompanyPoolPage() {
     }
   };
 
-  const handleReverseTransaction = async (txId: string) => {
+  const handleReverseTransaction = (txId: string) => {
+    setReasonInput('');
+    setConfirmState({
+      open: true,
+      title: t('inventory.confirmUndoTitle'),
+      message: t('inventory.confirmUndoMessage'),
+      tone: 'red',
+      withReason: true,
+      onConfirm: async (reason) => {
+        setError('');
+        setSuccess('');
+        try {
+          await api.post(`/pool/transactions/${txId}/reverse`, reason ? { reason } : undefined);
+          setSuccess('Ledger transaction undone via compensating REVERSAL entry.');
+          await loadAll();
+        } catch (err: unknown) {
+          setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Reversal failed.');
+        } finally {
+          setConfirmState((s) => ({ ...s, open: false }));
+        }
+      },
+    });
+  };
+
+  const openMaterialHistory = async (m: PoolMaterialRow) => {
     setError('');
-    setSuccess('');
     try {
-      await api.post(`/pool/transactions/${txId}/reverse`);
-      setSuccess('Ledger transaction undone via compensating REVERSAL entry.');
-      await loadAll();
-    } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Reversal failed.');
+      const res = await api.get(`/pool/materials/${m.id}/history`);
+      const rows = (res.data?.data?.ledger || []).map((r: PoolLedgerRow) => ({
+        id: r.id,
+        label: `${r.movementType} (${Number(r.quantityDelta) > 0 ? `+${r.quantityDelta}` : r.quantityDelta} ${m.unit})`,
+        detail: `${r.project ? r.project.code : 'CENTRAL POOL'}${r.batchNo ? ` · Batch ${r.batchNo}` : ''} · ${r.remarks || ''}`,
+        badge: r.isReversed ? 'REVERSED' : r.movementType,
+        date: String(r.occurredAt).slice(0, 10),
+      }));
+      setHistoryPayload({ kind: 'material', title: `${m.code} — ${m.name}`, rows });
+      setHistoryOpen(true);
+    } catch {
+      setError('Failed to load material history.');
     }
   };
 
+  const openEquipmentHistory = async (eq: PoolEquipmentRow) => {
+    setError('');
+    try {
+      const res = await api.get(`/pool/equipment/${eq.id}/history`);
+      const assignments = (res.data?.data?.assignments || []).map((a: { id: string; assignedFrom: string; assignedTo: string | null; status: string; releaseReason?: string | null; project?: { code: string; name: string } }) => ({
+        id: a.id,
+        label: `${a.project?.code || ''} — ${a.project?.name || ''}`,
+        detail: a.releaseReason || 'Project Assignment',
+        badge: a.status,
+        date: `${String(a.assignedFrom).slice(0, 10)} → ${a.assignedTo ? String(a.assignedTo).slice(0, 10) : 'Active'}`,
+      }));
+      setHistoryPayload({ kind: 'equipment', title: `${eq.assetCode} — ${eq.name}`, rows: assignments });
+      setHistoryOpen(true);
+    } catch {
+      setError('Failed to load equipment history.');
+    }
+  };
+
+  const totalStockValue = materials.reduce(
+    (s, m) => s + (m.stockValue ?? m.companyRemainingQty * (m.avgUnitRate || m.standardRate)),
+    0
+  );
+  const serviceDueCount = equipment.filter((e) => e.serviceDue).length;
+  const lowMatCount = materials.filter((m) => m.lowStock).length;
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">{t('pool.title')}</h1>
-        <p className="text-sm text-slate-600 mt-0.5">{t('pool.subtitle')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">{t('pool.title')}</h1>
+          <p className="text-sm text-slate-600 mt-0.5">{t('pool.subtitle')}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {lowMatCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-100 text-amber-900 text-xs font-bold">
+              <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{lowMatCount} Low Stock (All Projects)</span>
+            </span>
+          )}
+          {serviceDueCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-red-100 text-red-900 text-xs font-bold">
+              <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{serviceDueCount} Service Due</span>
+            </span>
+          )}
+        </div>
       </div>
 
-      {/* Fleet Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      {/* Unified Company Asset & Stock Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white rounded-xl border border-slate-200 p-3.5">
-          <div className="text-xs font-semibold text-slate-500 uppercase">Total Assets</div>
+          <div className="text-xs font-semibold text-slate-500 uppercase">{t('pool.totalOwned')}</div>
           <div className="text-xl font-bold text-slate-900 mt-0.5">{eqSummary.totalCount}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-3.5">
-          <div className="text-xs font-semibold text-slate-500 uppercase">Allocated</div>
+          <div className="text-xs font-semibold text-slate-500 uppercase">{t('pool.assigned')}</div>
           <div className="text-xl font-bold text-amber-700 mt-0.5">{eqSummary.allocatedCount}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-3.5">
-          <div className="text-xs font-semibold text-slate-500 uppercase">Available Pool</div>
+          <div className="text-xs font-semibold text-slate-500 uppercase">{t('pool.availablePool')}</div>
           <div className="text-xl font-bold text-emerald-700 mt-0.5">{eqSummary.availableCount}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-3.5">
-          <div className="text-xs font-semibold text-slate-500 uppercase">Maintenance</div>
+          <div className="text-xs font-semibold text-slate-500 uppercase">{t('pool.underMaintenance')}</div>
           <div className="text-xl font-bold text-red-700 mt-0.5">{eqSummary.maintenanceCount}</div>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-3.5">
-          <div className="text-xs font-semibold text-slate-500 uppercase">Workers</div>
-          <div className="text-xl font-bold text-slate-900 mt-0.5">{workers.length}</div>
+          <div className="text-xs font-semibold text-slate-500 uppercase">{t('pool.broken')}</div>
+          <div className="text-xl font-bold text-rose-800 mt-0.5">{eqSummary.brokenCount ?? 0}</div>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+          <div className="text-xs font-semibold text-slate-500 uppercase">{t('pool.stockValue')}</div>
+          <div className="text-lg font-bold text-slate-900 mt-0.5">₹{Math.round(totalStockValue).toLocaleString('en-IN')}</div>
         </div>
       </div>
 
@@ -427,6 +699,14 @@ export function CompanyPoolPage() {
         >
           <Truck className="w-4 h-4" aria-hidden="true" />
           <span>{t('pool.fleetTab')}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('maintenance')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${tab === 'maintenance' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
+        >
+          <Wrench className="w-4 h-4" aria-hidden="true" />
+          <span>{t('pool.maintenanceTab')}</span>
         </button>
         <button
           type="button"
@@ -463,6 +743,7 @@ export function CompanyPoolPage() {
                     <th className="p-3 text-right">Returned</th>
                     <th className="p-3 text-right">Company Remaining</th>
                     <th className="p-3">Status</th>
+                    <th className="p-3">{t('pool.history')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -471,7 +752,9 @@ export function CompanyPoolPage() {
                       <td className="p-3 font-mono text-xs font-bold">{m.code}</td>
                       <td className="p-3 font-semibold text-slate-900">
                         {i18n.language === 'ta' && m.nameTa ? m.nameTa : m.name}
-                        <div className="text-xs text-slate-500 font-normal">{m.category}</div>
+                        <div className="text-xs text-slate-500 font-normal">
+                          {m.category} · ₹{m.avgUnitRate || m.standardRate}/{m.unit}
+                        </div>
                       </td>
                       <td className="p-3 text-right font-mono">{m.companyPurchasedQty} {m.unit}</td>
                       <td className="p-3 text-right font-mono text-amber-800">{m.totalAllocatedOutQty}</td>
@@ -480,11 +763,21 @@ export function CompanyPoolPage() {
                       <td className="p-3">
                         <StatusBadge label={m.lowStock ? 'LOW STOCK' : 'AVAILABLE'} tone={m.lowStock ? 'red' : 'emerald'} />
                       </td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => openMaterialHistory(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+                        >
+                          <History className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{t('pool.history')}</span>
+                        </button>
+                      </td>
                     </tr>
                   ))}
                   {materials.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="p-6 text-center text-slate-500">No company pool materials registered yet.</td>
+                      <td colSpan={8} className="p-6 text-center text-slate-500">No company pool materials registered yet.</td>
                     </tr>
                   )}
                 </tbody>
@@ -493,11 +786,11 @@ export function CompanyPoolPage() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {can('inventory:req_po') && (
+            {can('pool:allocate') && (
               <form onSubmit={handleAllocateMaterial} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <ArrowRightLeft className="w-4 h-4 text-amber-600" aria-hidden="true" />
-                  <span>Allocate Material to Project</span>
+                  <span>{t('pool.allocateMaterial')}</span>
                 </h2>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -517,10 +810,14 @@ export function CompanyPoolPage() {
                     </select>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label htmlFor="pool-alloc-qty" className="block text-xs font-semibold text-slate-700 mb-1">Quantity *</label>
                     <input id="pool-alloc-qty" type="number" step="0.001" required value={allocMatForm.quantity} onChange={(e) => setAllocMatForm({ ...allocMatForm, quantity: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
+                  <div>
+                    <label htmlFor="pool-alloc-batch" className="block text-xs font-semibold text-slate-700 mb-1">Batch / Lot</label>
+                    <input id="pool-alloc-batch" value={allocMatForm.batchNo} onChange={(e) => setAllocMatForm({ ...allocMatForm, batchNo: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
                   </div>
                   <div>
                     <label htmlFor="pool-alloc-rem" className="block text-xs font-semibold text-slate-700 mb-1">Challan / Remarks</label>
@@ -531,7 +828,7 @@ export function CompanyPoolPage() {
               </form>
             )}
 
-            {can('inventory:grn_issue') && (
+            {can('pool:manage') && (
               <form onSubmit={handleReceivePool} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" aria-hidden="true" />
@@ -553,16 +850,72 @@ export function CompanyPoolPage() {
                     <input id="pool-rec-rate" type="number" step="0.01" value={receiptForm.unitRate} onChange={(e) => setReceiptForm({ ...receiptForm, unitRate: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
                   </div>
                 </div>
-                <div>
-                  <label htmlFor="pool-rec-rem" className="block text-xs font-semibold text-slate-700 mb-1">Vendor Invoice Ref</label>
-                  <input id="pool-rec-rem" value={receiptForm.remarks} onChange={(e) => setReceiptForm({ ...receiptForm, remarks: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="pool-rec-loc" className="block text-xs font-semibold text-slate-700 mb-1">Warehouse</label>
+                    <select id="pool-rec-loc" value={receiptForm.locationId} onChange={(e) => setReceiptForm({ ...receiptForm, locationId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
+                      <option value="">Central Default</option>
+                      {locations.map((l) => <option key={l.id} value={l.id}>{l.code} — {l.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="pool-rec-batch" className="block text-xs font-semibold text-slate-700 mb-1">Batch / Lot</label>
+                    <input id="pool-rec-batch" value={receiptForm.batchNo} onChange={(e) => setReceiptForm({ ...receiptForm, batchNo: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
+                  <div>
+                    <label htmlFor="pool-rec-rem" className="block text-xs font-semibold text-slate-700 mb-1">Vendor Invoice Ref</label>
+                    <input id="pool-rec-rem" value={receiptForm.remarks} onChange={(e) => setReceiptForm({ ...receiptForm, remarks: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
                 </div>
                 <button type="submit" className="px-4 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-bold">Receive Into Company Pool</button>
               </form>
             )}
           </div>
 
-          {can('inventory:req_po') && (
+          {can('pool:allocate') && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form onSubmit={handleTransferMaterial} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+                <h2 className="text-base font-bold text-slate-900">{t('pool.transferMaterial')}</h2>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="tr-mat" className="block text-xs font-semibold text-slate-700 mb-1">Material</label>
+                    <select id="tr-mat" value={transferForm.materialId} onChange={(e) => setTransferForm({ ...transferForm, materialId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
+                      {materials.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="tr-from" className="block text-xs font-semibold text-slate-700 mb-1">From</label>
+                    <select id="tr-from" value={transferForm.fromProjectId} onChange={(e) => setTransferForm({ ...transferForm, fromProjectId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
+                      <option value="">Company Pool</option>
+                      {projects.map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="tr-to" className="block text-xs font-semibold text-slate-700 mb-1">To</label>
+                    <select id="tr-to" value={transferForm.toProjectId} onChange={(e) => setTransferForm({ ...transferForm, toProjectId: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm">
+                      <option value="">Company Pool</option>
+                      {projects.map((p) => <option key={p.id} value={p.id}>{p.code}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="tr-qty" className="block text-xs font-semibold text-slate-700 mb-1">Quantity *</label>
+                    <input id="tr-qty" type="number" step="0.001" required value={transferForm.quantity} onChange={(e) => setTransferForm({ ...transferForm, quantity: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
+                  <div>
+                    <label htmlFor="tr-reason" className="block text-xs font-semibold text-slate-700 mb-1">Reason</label>
+                    <input id="tr-reason" value={transferForm.reason} onChange={(e) => setTransferForm({ ...transferForm, reason: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
+                </div>
+                <button type="submit" className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-bold">Execute Transfer</button>
+              </form>
+
+              <BulkAllocationPanel materials={materials} projects={projects} onBulkAllocate={handleBulkAllocateConfirm} />
+            </div>
+          )}
+
+          {can('pool:manage') && (
             <form onSubmit={handleCreateMaterial} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
               <h2 className="text-base font-bold text-slate-900">Register New Company Pool Material</h2>
               <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
@@ -616,12 +969,15 @@ export function CompanyPoolPage() {
                       <td className="p-3 font-mono text-xs font-bold">{eq.assetCode}</td>
                       <td className="p-3">
                         <div className="font-semibold text-slate-900">{eq.name}</div>
-                        <div className="text-xs text-slate-500">{eq.capacity || eq.ownership} · ₹{eq.hourlyRate}/hr</div>
+                        <div className="text-xs text-slate-500">
+                          {eq.assetType || 'MACHINERY'} · {eq.capacity || eq.ownership} · ₹{eq.hourlyRate}/hr
+                          {eq.registrationNumber ? ` · ${eq.registrationNumber}` : ''}
+                        </div>
                       </td>
                       <td className="p-3">
                         <StatusBadge
                           label={eq.status}
-                          tone={eq.status === 'MAINTENANCE' ? 'red' : eq.activeAllocation ? 'amber' : 'emerald'}
+                          tone={eq.status === 'MAINTENANCE' || eq.status === 'BROKEN' ? 'red' : eq.activeAllocation ? 'amber' : 'emerald'}
                         />
                       </td>
                       <td className="p-3 text-xs">
@@ -634,21 +990,55 @@ export function CompanyPoolPage() {
                         )}
                       </td>
                       <td className="p-3">
-                        {can('fleet:manage') && (
+                        <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
-                            onClick={() =>
-                              handleToggleEquipmentStatus(
-                                eq.id,
-                                eq.status === 'MAINTENANCE' ? 'ACTIVE' : 'MAINTENANCE'
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+                            onClick={() => openEquipmentHistory(eq)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-xs font-semibold text-slate-800"
                           >
-                            <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{eq.status === 'MAINTENANCE' ? 'Mark Active' : 'Set Maintenance'}</span>
+                            <History className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{t('pool.history')}</span>
                           </button>
-                        )}
+                          {can('pool:allocate') && eq.activeAllocation && (
+                            <button
+                              type="button"
+                              onClick={() => handleReleaseEquipment(eq)}
+                              className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold"
+                            >
+                              {t('pool.releaseAsset')}
+                            </button>
+                          )}
+                          {can('pool:manage') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleChangeEquipmentStatus(
+                                    eq,
+                                    eq.status === 'MAINTENANCE' || eq.status === 'BROKEN' ? 'ACTIVE' : 'MAINTENANCE'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+                              >
+                                <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {eq.status === 'MAINTENANCE' || eq.status === 'BROKEN'
+                                    ? t('pool.markActive')
+                                    : t('pool.setMaintenance')}
+                                </span>
+                              </button>
+                              {eq.status !== 'BROKEN' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleChangeEquipmentStatus(eq, 'BROKEN')}
+                                  className="px-2.5 py-1 rounded border border-red-300 bg-red-50 text-red-900 text-xs font-semibold"
+                                >
+                                  {t('pool.markBroken')}
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -662,10 +1052,10 @@ export function CompanyPoolPage() {
             </div>
           </div>
 
-          {can('fleet:manage') && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {can('pool:allocate') && (
               <form onSubmit={handleAllocateEquipment} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-                <h2 className="text-base font-bold text-slate-900">Allocate Fleet Asset to Project</h2>
+                <h2 className="text-base font-bold text-slate-900">{t('pool.allocateAsset')}</h2>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="eq-alloc-id" className="block text-xs font-semibold text-slate-700 mb-1">Asset</label>
@@ -696,20 +1086,30 @@ export function CompanyPoolPage() {
                 </div>
                 <button type="submit" className="px-4 py-2.5 rounded-lg bg-amber-600 text-white text-sm font-bold">Allocate Asset</button>
               </form>
+            )}
 
+            {can('pool:manage') && (
               <form onSubmit={handleCreateEquipment} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                 <h2 className="text-base font-bold text-slate-900">Add Lorry / Machinery to Company Pool</h2>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label htmlFor="eq-new-code" className="block text-xs font-semibold text-slate-700 mb-1">Asset Code *</label>
                     <input id="eq-new-code" required value={eqForm.assetCode} onChange={(e) => setEqForm({ ...eqForm, assetCode: e.target.value })} placeholder="LOR-001" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
+                  <div>
+                    <label htmlFor="eq-new-type" className="block text-xs font-semibold text-slate-700 mb-1">Type</label>
+                    <input id="eq-new-type" value={eqForm.assetType} onChange={(e) => setEqForm({ ...eqForm, assetType: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
                   </div>
                   <div>
                     <label htmlFor="eq-new-name" className="block text-xs font-semibold text-slate-700 mb-1">Name *</label>
                     <input id="eq-new-name" required value={eqForm.name} onChange={(e) => setEqForm({ ...eqForm, name: e.target.value })} placeholder="Tipper Lorry" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-3">
+                <div className="grid grid-cols-4 gap-3">
+                  <div>
+                    <label htmlFor="eq-new-reg" className="block text-xs font-semibold text-slate-700 mb-1">Reg / Chassis</label>
+                    <input id="eq-new-reg" value={eqForm.registrationNumber} onChange={(e) => setEqForm({ ...eqForm, registrationNumber: e.target.value })} placeholder="TN-45-BX-0011" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+                  </div>
                   <div>
                     <label htmlFor="eq-new-cap" className="block text-xs font-semibold text-slate-700 mb-1">Capacity</label>
                     <input id="eq-new-cap" value={eqForm.capacity} onChange={(e) => setEqForm({ ...eqForm, capacity: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
@@ -728,9 +1128,28 @@ export function CompanyPoolPage() {
                 </div>
                 <button type="submit" className="px-4 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-bold">Register Pool Asset</button>
               </form>
-            </div>
-          )}
+            )}
+          </div>
         </div>
+      )}
+
+      {tab === 'maintenance' && (
+        <PoolMaintenancePanel
+          equipment={equipment}
+          maintenances={maintenances}
+          canManage={can('pool:manage')}
+          onSaveMaintenance={async (payload) => {
+            setError('');
+            setSuccess('');
+            try {
+              await api.post('/pool/maintenance', payload);
+              setSuccess('Company maintenance record saved.');
+              await loadAll();
+            } catch (err: unknown) {
+              setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to save maintenance record.');
+            }
+          }}
+        />
       )}
 
       {tab === 'workers' && (
@@ -773,8 +1192,8 @@ export function CompanyPoolPage() {
             </div>
           </div>
 
-          {can('manpower:log') && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {can('pool:allocate') && (
               <form onSubmit={handleAllocateWorker} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                 <h2 className="text-base font-bold text-slate-900">Assign Worker to Project</h2>
                 <div className="grid grid-cols-2 gap-3">
@@ -807,7 +1226,9 @@ export function CompanyPoolPage() {
                 </div>
                 <button type="submit" className="px-4 py-2.5 rounded-lg bg-amber-600 text-white text-sm font-bold">Allocate Worker</button>
               </form>
+            )}
 
+            {can('pool:manage') && (
               <form onSubmit={handleCreateWorker} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                 <h2 className="text-base font-bold text-slate-900">Register Company Worker</h2>
                 <div className="grid grid-cols-2 gap-3">
@@ -836,15 +1257,15 @@ export function CompanyPoolPage() {
                 </div>
                 <button type="submit" className="px-4 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-bold">Add Worker</button>
               </form>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {tab === 'ledger' && (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="p-4 border-b border-slate-200 font-bold text-slate-900">
-            Global Stock Movements & Reversals (Undo)
+            Global Stock Movements & Reversals (All Projects)
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm border-collapse">
@@ -879,7 +1300,7 @@ export function CompanyPoolPage() {
                       )}
                     </td>
                     <td className="p-3">
-                      {can('inventory:grn_issue') && !row.isReversed && row.movementType !== 'REVERSAL' && (
+                      {can('inventory:reverse') && !row.isReversed && row.movementType !== 'REVERSAL' && (
                         <button
                           type="button"
                           onClick={() => handleReverseTransaction(row.id)}
@@ -897,6 +1318,53 @@ export function CompanyPoolPage() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmState.open}
+        title={confirmState.title}
+        message={confirmState.message}
+        tone={confirmState.tone}
+        onConfirm={() => confirmState.onConfirm(confirmState.withReason ? reasonInput : undefined)}
+        onCancel={() => setConfirmState((s) => ({ ...s, open: false }))}
+      >
+        {confirmState.withReason && (
+          <div>
+            <label htmlFor="pool-action-reason" className="block text-xs font-semibold text-slate-700 mb-1">
+              Reason (logged to Audit Trail)
+            </label>
+            <input
+              id="pool-action-reason"
+              value={reasonInput}
+              onChange={(e) => setReasonInput(e.target.value)}
+              placeholder="Enter reason"
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+            />
+          </div>
+        )}
+      </ConfirmDialog>
+
+      <HistoryModal
+        open={historyOpen}
+        title={historyPayload?.title || 'History'}
+        subtitle={historyPayload?.kind === 'material' ? 'Immutable material movements across Company Pool & Projects' : 'Asset assignment history'}
+        onClose={() => setHistoryOpen(false)}
+      >
+        {historyPayload?.rows.map((r) => (
+          <div key={r.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2 text-xs">
+            <div>
+              <div className="font-bold text-slate-900">{r.label}</div>
+              <div className="text-slate-600">{r.detail}</div>
+            </div>
+            <div className="text-right">
+              <StatusBadge label={r.badge} />
+              <div className="text-slate-500 mt-0.5">{r.date}</div>
+            </div>
+          </div>
+        ))}
+        {historyPayload && historyPayload.rows.length === 0 && (
+          <p className="text-sm text-slate-500 text-center py-4">No movements recorded yet.</p>
+        )}
+      </HistoryModal>
     </div>
   );
 }

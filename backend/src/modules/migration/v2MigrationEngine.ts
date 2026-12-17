@@ -3,16 +3,19 @@ import fs from 'fs';
 import {
   ContractStatus,
   ContractType,
+  EquipmentStatus,
   ExpenseType,
   InvestmentStatus,
   MeasurementStatus,
   OrgType,
+  OwnershipType,
   PaymentStatus,
   PrismaClient,
   ProjectStatus,
   ProjectType,
   RaBillStage,
   ReturnType,
+  StockMovementType,
   UserRole,
 } from '@prisma/client';
 
@@ -366,6 +369,37 @@ export interface TransformedV2Data {
     invoiceNumber: string | null;
     paymentStatus: PaymentStatus;
   }>;
+  poolMaterials: Array<{
+    id: string;
+    code: string;
+    name: string;
+    category: string;
+    unit: string;
+    standardRate: number;
+  }>;
+  stockLedgerEntries: Array<{
+    id: string;
+    projectId: string | null;
+    fromProjectId: string | null;
+    toProjectId: string | null;
+    materialId: string;
+    movementType: StockMovementType;
+    quantityDelta: number;
+    unitRate: number;
+    totalCost: number;
+    referenceType: string;
+    referenceId: string;
+    remarks: string;
+    occurredAt: Date;
+  }>;
+  poolEquipment: Array<{
+    id: string;
+    assetCode: string;
+    assetType: string;
+    name: string;
+    ownership: OwnershipType;
+    status: EquipmentStatus;
+  }>;
 }
 
 export function transformV2Dump(sqlContent: string): TransformedV2Data {
@@ -586,6 +620,107 @@ export function transformV2Dump(sqlContent: string): TransformedV2Data {
       : PaymentStatus.PENDING,
   }));
 
+  // Derive unified Company Pool materials, immutable ledger entries, and equipment from V2 expenses
+  const poolMaterialMap = new Map<string, TransformedV2Data['poolMaterials'][number]>();
+  const stockLedgerEntries: TransformedV2Data['stockLedgerEntries'] = [];
+  const poolEquipmentMap = new Map<string, TransformedV2Data['poolEquipment'][number]>();
+
+  for (const exp of expenses) {
+    if (exp.expenseType === ExpenseType.MATERIAL) {
+      const slug = exp.category.toUpperCase().replace(/[^A-Z0-9]+/g, '_').slice(0, 30) || 'GENERAL';
+      const code = `V2-${slug}`;
+      const matId = deterministicV3Uuid('pool_material', code);
+      if (!poolMaterialMap.has(code)) {
+        poolMaterialMap.set(code, {
+          id: matId,
+          code,
+          name: exp.category,
+          category: 'V2 Migrated Material',
+          unit: 'LOT',
+          standardRate: exp.amount,
+        });
+      }
+      const ref = exp.id;
+      const dt = exp.expenseDate;
+      // Company opening + project allocate + site receipt + site issue so net project remaining = 0 and consumed cost = exp.amount
+      stockLedgerEntries.push(
+        {
+          id: deterministicV3Uuid('ledger_open', ref),
+          projectId: null,
+          fromProjectId: null,
+          toProjectId: null,
+          materialId: matId,
+          movementType: StockMovementType.OPENING,
+          quantityDelta: 1,
+          unitRate: exp.amount,
+          totalCost: exp.amount,
+          referenceType: 'V2_MIGRATION',
+          referenceId: ref,
+          remarks: `V2 opening for ${exp.description || exp.category}`,
+          occurredAt: dt,
+        },
+        {
+          id: deterministicV3Uuid('ledger_alloc', ref),
+          projectId: exp.projectId,
+          fromProjectId: null,
+          toProjectId: exp.projectId,
+          materialId: matId,
+          movementType: StockMovementType.ALLOCATE,
+          quantityDelta: 1,
+          unitRate: exp.amount,
+          totalCost: exp.amount,
+          referenceType: 'V2_MIGRATION',
+          referenceId: ref,
+          remarks: `V2 allocate: ${exp.description || exp.category}`,
+          occurredAt: dt,
+        },
+        {
+          id: deterministicV3Uuid('ledger_receipt', ref),
+          projectId: exp.projectId,
+          fromProjectId: null,
+          toProjectId: null,
+          materialId: matId,
+          movementType: StockMovementType.SITE_RECEIPT,
+          quantityDelta: 1,
+          unitRate: exp.amount,
+          totalCost: exp.amount,
+          referenceType: 'V2_MIGRATION',
+          referenceId: ref,
+          remarks: `V2 receipt: ${exp.description || exp.category}`,
+          occurredAt: dt,
+        },
+        {
+          id: deterministicV3Uuid('ledger_issue', ref),
+          projectId: exp.projectId,
+          fromProjectId: null,
+          toProjectId: null,
+          materialId: matId,
+          movementType: StockMovementType.SITE_ISSUE,
+          quantityDelta: -1,
+          unitRate: exp.amount,
+          totalCost: exp.amount,
+          referenceType: 'V2_MIGRATION',
+          referenceId: ref,
+          remarks: `V2 issue: ${exp.description || exp.category}`,
+          occurredAt: dt,
+        }
+      );
+    } else if (exp.expenseType === ExpenseType.MACHINERY) {
+      const slug = exp.category.toUpperCase().replace(/[^A-Z0-9]+/g, '_').slice(0, 30) || 'EQUIP';
+      const assetCode = `V2-${slug}`;
+      if (!poolEquipmentMap.has(assetCode)) {
+        poolEquipmentMap.set(assetCode, {
+          id: deterministicV3Uuid('pool_equipment', assetCode),
+          assetCode,
+          assetType: 'MACHINERY',
+          name: exp.category,
+          ownership: OwnershipType.RENTED,
+          status: EquipmentStatus.ACTIVE,
+        });
+      }
+    }
+  }
+
   return {
     organizations,
     users,
@@ -599,6 +734,9 @@ export function transformV2Dump(sqlContent: string): TransformedV2Data {
     investors,
     investments,
     expenses,
+    poolMaterials: Array.from(poolMaterialMap.values()),
+    stockLedgerEntries,
+    poolEquipment: Array.from(poolEquipmentMap.values()),
   };
 }
 
@@ -622,6 +760,9 @@ export async function runV2ToV3Migration(options: {
     investors: data.investors.length,
     investments: data.investments.length,
     expenses: data.expenses.length,
+    poolMaterials: data.poolMaterials.length,
+    stockLedgerEntries: data.stockLedgerEntries.length,
+    poolEquipment: data.poolEquipment.length,
   };
 
   if (options.dryRun) {
@@ -726,18 +867,23 @@ export async function runV2ToV3Migration(options: {
     }
 
     for (const b of data.boqItems) {
+      const { legacyId: _legacyId, ...boqData } = b;
       await tx.boqItem.upsert({
         where: { versionId_itemCode: { versionId: b.versionId, itemCode: b.itemCode } },
         update: {},
-        create: b,
+        create: boqData,
       });
     }
 
     for (const rb of data.raBills) {
+      const { legacyId: _legacyId, versionId, ...raBillData } = rb;
       await tx.raBill.upsert({
         where: { projectId_contractId_raNumber: { projectId: rb.projectId, contractId: rb.contractId, raNumber: rb.raNumber } },
         update: {},
-        create: rb,
+        create: {
+          ...raBillData,
+          boqVersionId: versionId,
+        },
       });
     }
 
@@ -769,7 +915,49 @@ export async function runV2ToV3Migration(options: {
     for (const exp of data.expenses) {
       await tx.projectExpense.upsert({ where: { id: exp.id }, update: {}, create: exp });
     }
-  });
+
+    for (const pm of data.poolMaterials) {
+      const existingMat = await tx.material.findFirst({ where: { projectId: null, code: pm.code } });
+      if (!existingMat) {
+        await tx.material.create({
+          data: {
+            id: pm.id,
+            projectId: null,
+            code: pm.code,
+            name: pm.name,
+            category: pm.category,
+            unit: pm.unit,
+            standardRate: pm.standardRate,
+          },
+        });
+      }
+    }
+
+    for (const le of data.stockLedgerEntries) {
+      await tx.materialStockLedger.upsert({
+        where: { id: le.id },
+        update: {},
+        create: le,
+      });
+    }
+
+    for (const pe of data.poolEquipment) {
+      const existingEq = await tx.equipment.findFirst({ where: { projectId: null, assetCode: pe.assetCode } });
+      if (!existingEq) {
+        await tx.equipment.create({
+          data: {
+            id: pe.id,
+            projectId: null,
+            assetCode: pe.assetCode,
+            assetType: pe.assetType,
+            name: pe.name,
+            ownership: pe.ownership,
+            status: pe.status,
+          },
+        });
+      }
+    }
+  }, { maxWait: 10000, timeout: 30000 });
 
   await options.prisma.migrationBatch.update({
     where: { id: batch.id },

@@ -4,6 +4,7 @@
   "description": "BillX V3 Construction Project Management & Billing API",
   "main": "dist/server.js",
   "scripts": {
+    "predev": "node scripts/ensure-prisma.mjs",
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
@@ -11,6 +12,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
+    "preprisma:seed": "node scripts/ensure-prisma.mjs",
     "prisma:seed": "tsx prisma/seed.ts",
     "setup:local": "node scripts/setup-local.mjs",
     "db:local": "node scripts/local-pg.mjs",

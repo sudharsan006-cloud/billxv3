@@ -3,9 +3,10 @@ import { z } from 'zod';
 import {
   EquipmentStatus,
   MaintenanceType,
-  OwnershipType,
+  SparePartMovementType,
 } from '@prisma/client';
 import { prisma } from '../../config/prisma';
+import { HttpError, lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
 import {
@@ -17,6 +18,7 @@ import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { computeEquipmentUtilization, isServiceDue } from './fleetMetrics';
+import { computeSparePartStock } from '../inventory/inventoryLedger';
 
 const router = Router();
 
@@ -137,10 +139,13 @@ router.get(
       return {
         id: eq.id,
         assetCode: eq.assetCode,
+        assetType: eq.assetType || 'MACHINERY',
         name: eq.name,
         make: eq.make,
         model: eq.model,
         capacity: eq.capacity,
+        registrationNumber: eq.registrationNumber || null,
+        insuranceExpiry: eq.insuranceExpiry || null,
         ownership: eq.ownership,
         isCompanyPool: eq.projectId === null,
         hourlyRate: Number(eq.hourlyRate),
@@ -166,45 +171,27 @@ router.post(
   requireProjectScope('projectId'),
   validate({ body: createEquipmentSchema }),
   async (req, res) => {
-    const projectId = req.params.projectId;
-    const body = req.body as z.infer<typeof createEquipmentSchema>;
-
-    const eq = await prisma.equipment.create({
-      data: {
-        projectId,
-        assetCode: body.assetCode.toUpperCase(),
-        name: body.name,
-        make: body.make || null,
-        model: body.model || null,
-        capacity: body.capacity || null,
-        ownership: body.ownership as OwnershipType,
-        hourlyRate: body.hourlyRate,
-        serviceIntervalHours: body.serviceIntervalHours,
-        currentMeterHours: body.currentMeterHours,
-        nextServiceHours: body.currentMeterHours + body.serviceIntervalHours,
-        status: EquipmentStatus.ACTIVE,
-      },
-    });
-
     await recordAuditLog({
       actorId: req.auth!.userId,
       actorRole: req.auth!.role,
-      projectId,
-      action: 'EQUIPMENT_CREATE',
+      projectId: req.params.projectId,
+      action: 'PROJECT_EQUIPMENT_CREATE_BLOCKED',
       resourceType: 'Equipment',
-      resourceId: eq.id,
-      status: 'SUCCESS',
+      status: 'DENIED',
       req,
     });
-
-    res.status(201).json({ success: true, data: eq });
+    res.status(403).json({
+      success: false,
+      error:
+        'All assets are centrally owned in the Company Asset Register. Register assets at /api/pool/equipment and allocate to projects.',
+    });
   }
 );
 
 router.post(
   '/projects/:projectId/equipment/:equipmentId/assign',
   authenticate,
-  authorize(PERMISSIONS.FLEET_MANAGE),
+  authorize(PERMISSIONS.POOL_ALLOCATE),
   requireProjectScope('projectId'),
   validate({ body: assignSchema }),
   async (req, res) => {
@@ -217,29 +204,55 @@ router.post(
       return;
     }
 
-    const eq = await prisma.equipment.findFirst({ where: { id: equipmentId, projectId } });
-    if (!eq) {
-      res.status(404).json({ success: false, error: 'Equipment not found.' });
-      return;
-    }
+    const reqFrom = new Date(body.assignedFrom);
+    const reqTo = body.assignedTo ? new Date(body.assignedTo) : null;
 
-    const assignment = await prisma.$transaction(async (tx) => {
-      await tx.equipmentAssignment.updateMany({
-        where: { projectId, equipmentId, status: 'ACTIVE' },
-        data: { status: 'COMPLETED', assignedTo: new Date(body.assignedFrom) },
+    const assignment = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'Equipment', equipmentId);
+      const eq = await tx.equipment.findFirst({
+        where: { id: equipmentId, OR: [{ projectId }, { projectId: null }] },
+        include: { assignments: { where: { status: 'ACTIVE' } } },
       });
+      if (!eq) throw new HttpError(404, 'Equipment not found.');
+      if (eq.status !== EquipmentStatus.ACTIVE) {
+        throw new HttpError(400, `Asset ${eq.assetCode} is currently ${eq.status} and cannot be assigned.`);
+      }
+
+      const conflict = eq.assignments.find((a) => {
+        const aStart = new Date(a.assignedFrom).getTime();
+        const aEnd = a.assignedTo ? new Date(a.assignedTo).getTime() : Number.MAX_SAFE_INTEGER;
+        const bStart = reqFrom.getTime();
+        const bEnd = reqTo ? reqTo.getTime() : Number.MAX_SAFE_INTEGER;
+        return aStart <= bEnd && bStart <= aEnd;
+      });
+      if (conflict) {
+        throw new HttpError(409, `Double-booking prevented: ${eq.assetCode} already has an overlapping active assignment.`);
+      }
 
       return tx.equipmentAssignment.create({
         data: {
           projectId,
           equipmentId,
           boqItemId: body.boqItemId || null,
-          assignedFrom: new Date(body.assignedFrom),
-          assignedTo: body.assignedTo ? new Date(body.assignedTo) : null,
+          assignedFrom: reqFrom,
+          assignedTo: reqTo,
           operatorName: body.operatorName || null,
+          assignedById: req.auth!.userId,
           status: 'ACTIVE',
         },
       });
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'EQUIPMENT_ALLOCATE',
+      resourceType: 'EquipmentAssignment',
+      resourceId: assignment.id,
+      status: 'SUCCESS',
+      afterState: assignment,
+      req,
     });
 
     res.status(201).json({ success: true, data: assignment });
@@ -377,8 +390,14 @@ router.get(
   authorize(PERMISSIONS.FLEET_READ),
   requireProjectScope('projectId'),
   async (req, res) => {
+    const projectId = req.params.projectId;
     const rows = await prisma.equipmentMaintenance.findMany({
-      where: { projectId: req.params.projectId },
+      where: {
+        OR: [
+          { projectId },
+          { equipment: { assignments: { some: { projectId, status: 'ACTIVE' } } } },
+        ],
+      },
       orderBy: { serviceDate: 'desc' },
       include: {
         equipment: { select: { assetCode: true, name: true } },
@@ -399,19 +418,27 @@ router.post(
     const projectId = req.params.projectId;
     const body = req.body as z.infer<typeof maintenanceSchema>;
 
-    const eq = await prisma.equipment.findFirst({ where: { id: body.equipmentId, projectId } });
-    if (!eq) {
-      res.status(404).json({ success: false, error: 'Equipment not found in project.' });
-      return;
-    }
+    const created = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'Equipment', body.equipmentId);
+      const eq = await tx.equipment.findFirst({
+        where: {
+          id: body.equipmentId,
+          OR: [
+            { projectId },
+            { assignments: { some: { projectId, status: 'ACTIVE' } } },
+          ],
+        },
+      });
+      if (!eq) {
+        throw new HttpError(404, 'Equipment not found or not assigned to this project.');
+      }
 
-    const nextDue =
-      body.nextDueHours ??
-      (body.maintenanceType === 'PREVENTIVE'
-        ? body.meterHoursAtService + Number(eq.serviceIntervalHours)
-        : Number(eq.nextServiceHours));
+      const nextDue =
+        body.nextDueHours ??
+        (body.maintenanceType === 'PREVENTIVE'
+          ? body.meterHoursAtService + Number(eq.serviceIntervalHours)
+          : Number(eq.nextServiceHours));
 
-    const created = await prisma.$transaction(async (tx) => {
       const maint = await tx.equipmentMaintenance.create({
         data: {
           projectId,
@@ -428,23 +455,38 @@ router.post(
 
       if (body.partsUsed && body.partsUsed.length > 0) {
         for (const pu of body.partsUsed) {
-          const part = await tx.sparePart.findFirst({ where: { id: pu.sparePartId, projectId } });
-          if (!part) throw new Error('Referenced spare part not found.');
-          if (Number(part.stockQty) < pu.quantity) {
-            throw new Error(`Insufficient stock for spare part ${part.name}.`);
+          await lockRowForUpdate(tx, 'SparePart', pu.sparePartId);
+          const part = await tx.sparePart.findFirst({
+            where: { id: pu.sparePartId, OR: [{ projectId }, { projectId: null }] },
+            include: { ledger: { select: { quantityDelta: true } } },
+          });
+          if (!part) throw new HttpError(404, 'Referenced spare part not found.');
+          const availableQty = computeSparePartStock(part.ledger, Number(part.stockQty));
+          if (availableQty < pu.quantity - 0.001) {
+            throw new HttpError(400, `Insufficient stock for spare part ${part.name}.`);
           }
+          const lineCost = Math.round(pu.quantity * Number(part.unitCost) * 100) / 100;
           await tx.sparePartUsage.create({
             data: {
               projectId,
               maintenanceId: maint.id,
               sparePartId: part.id,
               quantity: pu.quantity,
-              totalCost: Math.round(pu.quantity * Number(part.unitCost) * 100) / 100,
+              totalCost: lineCost,
             },
           });
-          await tx.sparePart.update({
-            where: { id: part.id },
-            data: { stockQty: Number(part.stockQty) - pu.quantity },
+          await tx.sparePartLedger.create({
+            data: {
+              projectId,
+              sparePartId: part.id,
+              maintenanceId: maint.id,
+              movementType: SparePartMovementType.ISSUE,
+              quantityDelta: -Math.abs(pu.quantity),
+              unitCost: Number(part.unitCost),
+              totalCost: lineCost,
+              remarks: `Consumed in ${body.maintenanceType} maintenance (${eq.assetCode})`,
+              recordedById: req.auth!.userId,
+            },
           });
         }
       }
@@ -483,19 +525,24 @@ router.get(
   authorize(PERMISSIONS.FLEET_READ),
   requireProjectScope('projectId'),
   async (req, res) => {
+    const projectId = req.params.projectId;
     const parts = await prisma.sparePart.findMany({
-      where: { projectId: req.params.projectId },
+      where: { OR: [{ projectId }, { projectId: null }] },
       orderBy: { partCode: 'asc' },
+      include: { ledger: { select: { quantityDelta: true } } },
     });
     res.json({
       success: true,
-      data: parts.map((p) => ({
-        ...p,
-        stockQty: Number(p.stockQty),
-        unitCost: Number(p.unitCost),
-        reorderLevel: Number(p.reorderLevel),
-        lowStock: Number(p.stockQty) <= Number(p.reorderLevel),
-      })),
+      data: parts.map((p) => {
+        const liveQty = computeSparePartStock(p.ledger, Number(p.stockQty));
+        return {
+          ...p,
+          stockQty: liveQty,
+          unitCost: Number(p.unitCost),
+          reorderLevel: Number(p.reorderLevel),
+          lowStock: liveQty <= Number(p.reorderLevel),
+        };
+      }),
     });
   }
 );
@@ -510,16 +557,33 @@ router.post(
     const projectId = req.params.projectId;
     const body = req.body as z.infer<typeof sparePartSchema>;
 
-    const part = await prisma.sparePart.create({
-      data: {
-        projectId,
-        partCode: body.partCode.toUpperCase(),
-        name: body.name,
-        unit: body.unit,
-        stockQty: body.stockQty,
-        unitCost: body.unitCost,
-        reorderLevel: body.reorderLevel,
-      },
+    const part = await prisma.$transaction(async (tx) => {
+      const created = await tx.sparePart.create({
+        data: {
+          projectId,
+          partCode: body.partCode.toUpperCase(),
+          name: body.name,
+          unit: body.unit,
+          stockQty: body.stockQty,
+          unitCost: body.unitCost,
+          reorderLevel: body.reorderLevel,
+        },
+      });
+      if (body.stockQty > 0) {
+        await tx.sparePartLedger.create({
+          data: {
+            projectId,
+            sparePartId: created.id,
+            movementType: SparePartMovementType.OPENING,
+            quantityDelta: body.stockQty,
+            unitCost: body.unitCost,
+            totalCost: Math.round(body.stockQty * body.unitCost * 100) / 100,
+            remarks: 'Opening spare parts stock',
+            recordedById: req.auth!.userId,
+          },
+        });
+      }
+      return created;
     });
     res.status(201).json({ success: true, data: part });
   }

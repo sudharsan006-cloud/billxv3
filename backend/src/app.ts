@@ -2,7 +2,9 @@ import './config/expressAsyncPatch';
 import express, { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
 import multer from 'multer';
+import { Prisma } from '@prisma/client';
 import { apiRateLimiter, corsMiddleware, helmetMiddleware } from './middleware/security';
+import { HttpError, isConcurrencyConflictError } from './config/dbLocks';
 import authRoutes from './modules/auth/auth.routes';
 import auditRoutes from './modules/audit/audit.routes';
 import projectRoutes from './modules/projects/projects.routes';
@@ -77,6 +79,34 @@ export function createApp() {
       err.message.includes('Invalid file extension')
     ) {
       res.status(400).json({ success: false, error: err.message });
+      return;
+    }
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ success: false, error: err.message });
+      return;
+    }
+    if (isConcurrencyConflictError(err)) {
+      res.status(409).json({
+        success: false,
+        error: 'Resource unavailable due to concurrent allocation or stock update. Please retry.',
+      });
+      return;
+    }
+    const errCode = (err as { code?: string }).code;
+    if (
+      (err instanceof Prisma.PrismaClientKnownRequestError && (err.code === 'P2021' || err.code === 'P2022')) ||
+      errCode === 'P2021' ||
+      errCode === 'P2022' ||
+      errCode === '42P01' ||
+      errCode === '42703' ||
+      err.message.includes('does not exist in the current database')
+    ) {
+      console.error('[BillX API] Database schema mismatch:', err.message);
+      res.status(500).json({
+        success: false,
+        error:
+          "Database schema is out of date (missing recent migrations). Restart 'npm run db:local' (or run 'npx prisma migrate deploy') and re-run 'npm run prisma:seed'.",
+      });
       return;
     }
     const status = err.message.includes('CORS') ? 403 : 500;

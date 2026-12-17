@@ -113,8 +113,10 @@ export function LoginPage() {
           <div className="grid grid-cols-2 gap-2">
             {[
               { role: 'ADMIN', email: 'admin@billxv3.com' },
+              { role: 'STOREKEEPER', email: 'storekeeper@billxv3.com' },
               { role: 'PROJECT_MANAGER', email: 'pm@billxv3.com' },
               { role: 'SITE_ENGINEER', email: 'engineer@billxv3.com' },
+              { role: 'FINANCIER', email: 'finance@billxv3.com' },
               { role: 'INVESTOR', email: 'investor@billxv3.com' },
             ].map((demo) => (
               <button

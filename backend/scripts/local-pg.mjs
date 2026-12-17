@@ -76,6 +76,7 @@ async function main() {
   const db = new PGlite(DATA_DIR);
   await db.waitReady;
   await applyMigrations(db);
+  await db.exec('CHECKPOINT');
 
   const server = new PGLiteSocketServer({
     db,
@@ -93,6 +94,23 @@ async function main() {
   await server.start();
   console.log(`[BillX Local DB] PostgreSQL socket ready on ${HOST}:${PORT}`);
   console.log(`[BillX Local DB] Data directory: ${DATA_DIR}`);
+
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    try {
+      await server.stop();
+      await db.exec('CHECKPOINT');
+      await db.close();
+    } catch {
+      // Ignore errors during teardown
+    }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown);
 }
 
 main().catch((err) => {

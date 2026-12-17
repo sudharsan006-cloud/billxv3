@@ -194,4 +194,29 @@ describe('Phase 2 Inventory Ledger, Fleet Metrics & API RBAC', () => {
     expect(okRes.status).toBe(201);
     expect(okRes.body.data.name).toBe('Sri Balaji Aggregates');
   });
+
+  it('returns actionable schema-mismatch message when DB migration columns are missing', async () => {
+    const app = createApp();
+    const projId = '11111111-1111-1111-1111-111111111111';
+
+    prismaMock.user.findUnique.mockResolvedValue({
+      id: 'admin-1',
+      email: 'admin@billxv3.com',
+      name: 'System Admin',
+      role: 'ADMIN',
+      organizationId: 'org-1',
+      isActive: true,
+    });
+    const schemaErr = Object.assign(new Error('The column `Equipment.assetType` does not exist in the current database.'), {
+      code: 'P2022',
+    });
+    prismaMock.equipment.findMany.mockRejectedValue(schemaErr);
+
+    const res = await request(app)
+      .get(`/api/fleet/projects/${projId}/equipment`)
+      .set('Authorization', `Bearer ${makeToken('admin-1', 'ADMIN')}`);
+
+    expect(res.status).toBe(500);
+    expect(res.body.error).toContain('Database schema is out of date');
+  });
 });

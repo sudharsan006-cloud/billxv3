@@ -164,6 +164,30 @@ describe('Phase 2 Frontend Inventory, Fleet, Manpower & Accessibility', () => {
     await runA11y(container);
   });
 
+  it('FleetPage surfaces server error detail when fleet endpoints reject', async () => {
+    mockedApi.get.mockRejectedValueOnce({
+      response: { data: { error: 'Database schema is out of date.' } },
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/projects/proj-1/fleet']}>
+            <main>
+              <Routes>
+                <Route path="/projects/:projectId/fleet" element={<FleetPage />} />
+              </Routes>
+            </main>
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load fleet data: Database schema is out of date\./i)).toBeInTheDocument();
+    });
+  });
+
   it('ManpowerPage renders roles & expenses tabs and passes axe-core WCAG 2.1 AA', async () => {
     const { container } = render(
       <I18nextProvider i18n={i18n}>

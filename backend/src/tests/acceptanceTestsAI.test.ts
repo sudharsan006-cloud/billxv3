@@ -26,6 +26,8 @@ const { prismaMock } = vi.hoisted(() => ({
     auditLog: { create: vi.fn() },
     material: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     materialStockLedger: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    projectMaterialAllocation: { create: vi.fn() },
+    materialRateHistory: { create: vi.fn() },
     equipment: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     equipmentAssignment: { findMany: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
     boqVersion: { updateMany: vi.fn(), create: vi.fn() },
@@ -112,6 +114,9 @@ describe('BillX V3.1 Acceptance Tests A-I', () => {
       totalCount: 10,
       allocatedCount: 9,
       maintenanceCount: 0,
+      brokenCount: 0,
+      idleCount: 0,
+      retiredCount: 0,
       unallocatedCount: 1,
       availableCount: 1,
     });
@@ -459,6 +464,7 @@ describe('BillX V3.1 Acceptance Tests A-I', () => {
       isReversed: false,
     };
 
+    prismaMock.materialStockLedger.findMany.mockResolvedValueOnce([]);
     prismaMock.materialStockLedger.findUnique.mockResolvedValueOnce(originalTx);
     prismaMock.materialStockLedger.update.mockResolvedValueOnce({ ...originalTx, isReversed: true });
     prismaMock.materialStockLedger.create.mockResolvedValueOnce({

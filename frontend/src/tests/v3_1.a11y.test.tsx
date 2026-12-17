@@ -99,7 +99,7 @@ describe('BillX V3.1 Frontend Pool, Project Selector, Manual BOQ & Test B Invent
         return Promise.resolve({
           data: {
             success: true,
-            summary: { totalCount: 10, allocatedCount: 9, maintenanceCount: 0, unallocatedCount: 1, availableCount: 1 },
+            summary: { totalCount: 10, allocatedCount: 9, maintenanceCount: 0, brokenCount: 0, unallocatedCount: 1, availableCount: 1 },
             data: [
               {
                 id: 'eq-1',
@@ -266,7 +266,9 @@ describe('BillX V3.1 Frontend Pool, Project Selector, Manual BOQ & Test B Invent
     fireEvent.click(screen.getByRole('button', { name: /Vendors & Ledger/i }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Undo/i })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /Undo/i }));
-    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith('/pool/transactions/tx-1/reverse'));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Confirm/i }));
+    await waitFor(() => expect(mockedApi.post).toHaveBeenCalledWith('/pool/transactions/tx-1/reverse', undefined));
 
     await runA11y(container);
   });

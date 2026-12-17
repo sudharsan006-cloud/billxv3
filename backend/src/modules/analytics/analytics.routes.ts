@@ -14,7 +14,7 @@ import { validateBoqItemsInProject } from '../../middleware/projectScopeValidati
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { computeEvmMetrics } from './analyticsEngine';
-import { computeStockSummary } from '../inventory/inventoryLedger';
+import { computeProjectPoolMaterialSummary, computeStockSummary } from '../inventory/inventoryLedger';
 import { computeEquipmentUtilization, isServiceDue } from '../fleet/fleetMetrics';
 
 const router = Router();
@@ -94,11 +94,31 @@ router.get(
       dsrCount,
     ] = await Promise.all([
       prisma.material.findMany({
-        where: { projectId },
+        where: {
+          OR: [
+            { projectId },
+            {
+              projectId: null,
+              stockLedger: {
+                some: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
+              },
+            },
+          ],
+        },
         include: {
           boqItem: { select: { itemCode: true, description: true, plannedAmount: true } },
           stockLedger: {
-            select: { movementType: true, quantityDelta: true, unitRate: true, totalCost: true, isReversed: true },
+            where: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
+            select: {
+              projectId: true,
+              fromProjectId: true,
+              toProjectId: true,
+              movementType: true,
+              quantityDelta: true,
+              unitRate: true,
+              totalCost: true,
+              isReversed: true,
+            },
           },
         },
       }),
@@ -110,9 +130,16 @@ router.get(
         },
       }),
       prisma.equipment.findMany({
-        where: { projectId },
+        where: {
+          OR: [
+            { projectId },
+            { assignments: { some: { projectId, status: 'ACTIVE' } } },
+            { logs: { some: { projectId } } },
+          ],
+        },
         include: {
           logs: {
+            where: { projectId },
             select: {
               productiveHours: true,
               idleHours: true,
@@ -122,7 +149,10 @@ router.get(
               rentalOrOpCost: true,
             },
           },
-          maintenances: { select: { cost: true } },
+          maintenances: {
+            where: { projectId },
+            select: { cost: true },
+          },
         },
       }),
       prisma.dailyWorkEntry.findMany({
@@ -152,17 +182,21 @@ router.get(
     let lowStockCount = 0;
     const materialItems = materials.map((m) => {
       const s = computeStockSummary(m.stockLedger);
+      const poolS = m.projectId === null ? computeProjectPoolMaterialSummary(m.stockLedger, projectId) : null;
+      const effectiveRemaining = poolS ? poolS.remainingQty : s.currentStock;
+      const effectiveIssued = poolS ? poolS.consumedQty : s.issuedQty;
+      const effectiveWasted = poolS ? poolS.wastedQty : s.wastedQty;
       totalIssuedCost += s.totalIssuedCost;
       totalWastedCost += s.totalWastedCost;
-      totalIssuedQty += s.issuedQty;
-      totalWastedQty += s.wastedQty;
-      if (s.currentStock <= Number(m.reorderLevel)) lowStockCount++;
+      totalIssuedQty += effectiveIssued;
+      totalWastedQty += effectiveWasted;
+      if (effectiveRemaining <= Number(m.reorderLevel)) lowStockCount++;
       return {
         code: m.code,
         name: m.name,
         unit: m.unit,
-        issuedQty: s.issuedQty,
-        wastedQty: s.wastedQty,
+        issuedQty: effectiveIssued,
+        wastedQty: effectiveWasted,
         wastePct: s.wastePct,
         issuedCost: s.totalIssuedCost,
         wastedCost: s.totalWastedCost,

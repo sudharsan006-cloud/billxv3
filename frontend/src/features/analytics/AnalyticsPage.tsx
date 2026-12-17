@@ -143,7 +143,7 @@ export function AnalyticsPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">{t('analytics.title')}</h1>
           <p className="text-sm text-slate-600">
-            Earned Value (PV / EV / AC), 4M Operational Insights & Executive Cashflow Reports
+            {t('analytics.projectScopeLabel')} · Earned Value (PV / EV / AC), 4M Operational Insights & Executive Cashflow Reports
           </p>
         </div>
         <button
@@ -266,22 +266,22 @@ export function AnalyticsPage() {
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
-              <div className="text-xs font-bold uppercase text-amber-700">1. Material</div>
+              <div className="text-xs font-bold uppercase text-amber-700">1. Material (This Project)</div>
               <div className="text-xl font-bold">₹{fourM.material.totalIssuedCost.toLocaleString('en-IN')}</div>
               <div className="text-xs text-slate-600">Waste: {fourM.material.overallWastePct}% · Low stock: {fourM.material.lowStockCount}</div>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
-              <div className="text-xs font-bold uppercase text-blue-700">2. Manpower</div>
+              <div className="text-xs font-bold uppercase text-blue-700">2. Manpower (This Project)</div>
               <div className="text-xl font-bold">{fourM.manpower.totalManHours} hrs</div>
               <div className="text-xs text-slate-600">Wages: ₹{fourM.manpower.totalWageCost.toLocaleString('en-IN')} · {fourM.manpower.manHoursPerUnit} mh/unit</div>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
-              <div className="text-xs font-bold uppercase text-emerald-700">3. Machine</div>
+              <div className="text-xs font-bold uppercase text-emerald-700">3. Machine (This Project)</div>
               <div className="text-xl font-bold">{fourM.machine.fleetUtilizationPct}% util</div>
-              <div className="text-xs text-slate-600">Fuel: {fourM.machine.totalFuelLitres} L · Service due: {fourM.machine.serviceDueCount}</div>
+              <div className="text-xs text-slate-600">Fuel Usage (This Project): {fourM.machine.totalFuelLitres} L · Service due: {fourM.machine.serviceDueCount}</div>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1">
-              <div className="text-xs font-bold uppercase text-slate-700">4. Method</div>
+              <div className="text-xs font-bold uppercase text-slate-700">4. Method (This Project)</div>
               <div className="text-xl font-bold">{fourM.method.measurementVerificationRate}% verified</div>
               <div className="text-xs text-slate-600">Avg cycle: {fourM.method.avgCycleMinutes} min · Reject rate: {fourM.method.billRejectionRate}%</div>
             </div>

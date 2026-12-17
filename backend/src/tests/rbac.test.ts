@@ -59,15 +59,45 @@ describe('RBAC Permission Matrix & Server-Side Enforcement', () => {
     expect(hasDefaultPermission(UserRole.SITE_ENGINEER, PERMISSIONS.RA_BILL_FINANCE_APPROVE)).toBe(false);
   });
 
-  it('restricts INVESTOR to read-only operations plus bill comment/finance approval', () => {
+  it('restricts INVESTOR to read-only project progress dashboards with zero operational logs or approvals', () => {
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.PROJECT_READ)).toBe(true);
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.ANALYTICS_EVM_READ)).toBe(true);
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.RA_BILL_COMMENT)).toBe(true);
-    expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.RA_BILL_FINANCE_APPROVE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.RA_BILL_FINANCE_APPROVE)).toBe(false);
+    expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.INVENTORY_READ)).toBe(false);
+    expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.DSR_READ)).toBe(false);
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.DSR_WRITE)).toBe(false);
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.MEASUREMENT_WRITE)).toBe(false);
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.BOQ_WRITE)).toBe(false);
     expect(hasDefaultPermission(UserRole.INVESTOR, PERMISSIONS.PROJECT_CREATE)).toBe(false);
+  });
+
+  it('grants STOREKEEPER company pool & maintenance control while blocking budgets, billing, and investor dashboards', () => {
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.POOL_READ)).toBe(true);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.POOL_MANAGE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.POOL_ALLOCATE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.FLEET_MANAGE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.INVENTORY_REVERSE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.BILLING_CONFIG_MANAGE)).toBe(false);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.RA_BILL_READ)).toBe(false);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.ANALYTICS_EVM_READ)).toBe(false);
+    expect(hasDefaultPermission(UserRole.STOREKEEPER, PERMISSIONS.PROJECT_CREATE)).toBe(false);
+  });
+
+  it('grants FINANCIER billing/tax settings & financial approval while blocking physical stock & measurements', () => {
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.BILLING_CONFIG_MANAGE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.RA_BILL_FINANCE_APPROVE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.EXPENSE_WRITE)).toBe(true);
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.INVENTORY_READ)).toBe(false);
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.INVENTORY_GRN_ISSUE)).toBe(false);
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.MEASUREMENT_READ)).toBe(false);
+    expect(hasDefaultPermission(UserRole.FINANCIER, PERMISSIONS.POOL_ALLOCATE)).toBe(false);
+  });
+
+  it('removes PROJECT_CREATE and global pool allocation from PROJECT_MANAGER', () => {
+    expect(hasDefaultPermission(UserRole.PROJECT_MANAGER, PERMISSIONS.PROJECT_CREATE)).toBe(false);
+    expect(hasDefaultPermission(UserRole.PROJECT_MANAGER, PERMISSIONS.POOL_ALLOCATE)).toBe(false);
+    expect(hasDefaultPermission(UserRole.PROJECT_MANAGER, PERMISSIONS.BOQ_WRITE)).toBe(true);
   });
 
   it('denies unauthenticated requests (deny-by-default)', async () => {

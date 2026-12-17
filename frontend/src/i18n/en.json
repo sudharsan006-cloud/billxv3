@@ -36,6 +36,7 @@
   },
   "roles": {
     "ADMIN": "Admin",
+    "STOREKEEPER": "Storekeeper / Fleet Manager",
     "PROJECT_MANAGER": "Project Manager",
     "SITE_ENGINEER": "Site Engineer",
     "INVESTOR": "Investor",
@@ -126,11 +127,14 @@
   },
   "inventory": {
     "title": "Inventory & Procurement",
+    "subtitle": "Project-allocated materials, site receipts, consumption, returns & reconciliation (This Project)",
     "stockBalance": "Stock & Issues",
     "poGrn": "Purchase Orders & GRN",
     "vendorsLedger": "Vendors & Ledger",
     "recordMovement": "Issue / Receipt / Return / Waste",
     "reconcile": "Physical Stock Reconciliation",
+    "requestMaterial": "Request Material from Company Pool",
+    "submitRequest": "Submit Material Request",
     "allocated": "Allocated",
     "received": "Received",
     "consumed": "Consumed",
@@ -138,28 +142,59 @@
     "wasted": "Wasted",
     "remaining": "Remaining",
     "discrepancy": "Discrepancy Alert",
+    "history": "History",
     "undo": "Undo",
-    "reversed": "Reversed"
+    "reversed": "Reversed",
+    "confirmMovementTitle": "Confirm Stock Movement",
+    "confirmUndoTitle": "Confirm Ledger Reversal",
+    "confirmUndoMessage": "This will post an immutable compensating REVERSAL entry and cannot be erased. Confirm?"
   },
   "pool": {
     "title": "Company-Wide Resource Pool",
-    "subtitle": "Central material store, shared fleet lorries/machinery, manpower & reversible ledger",
+    "subtitle": "Central material store, unified company asset register, maintenance, manpower & reversible ledger (All Projects)",
     "materialsTab": "Materials Pool",
     "fleetTab": "Fleet & Lorries",
+    "maintenanceTab": "Maintenance & Alerts",
     "workersTab": "Manpower Workers",
-    "ledgerTab": "Ledger & Undo"
+    "ledgerTab": "Ledger & Undo",
+    "totalOwned": "Total Owned",
+    "assigned": "Assigned",
+    "availablePool": "Available Pool",
+    "underMaintenance": "Maintenance",
+    "broken": "Broken",
+    "workers": "Workers",
+    "stockValue": "Stock Value (All Projects)",
+    "allocateMaterial": "Allocate Material to Project",
+    "transferMaterial": "Transfer Material",
+    "bulkAllocate": "Bulk Allocate (CSV)",
+    "allocateAsset": "Allocate Fleet Asset to Project",
+    "releaseAsset": "Release to Pool",
+    "setMaintenance": "Set Maintenance",
+    "markBroken": "Mark Broken",
+    "markActive": "Mark Active",
+    "history": "History",
+    "confirmAllocTitle": "Confirm Resource Allocation",
+    "confirmStatusTitle": "Confirm Asset Status Change",
+    "lowStockWarning": "Warning: Remaining pool stock is at or below reorder level."
   },
   "workspace": {
     "activeProject": "Active Project",
-    "noProjectSelected": "All Projects / Select Workspace"
+    "noProjectSelected": "All Projects / Select Workspace",
+    "companyContext": "Company Inventory (All Projects)",
+    "projectContext": "Project Workspace (This Project)"
   },
   "fleet": {
-    "title": "Fleet, Machinery & Maintenance"
+    "title": "Fleet, Machinery & Maintenance",
+    "subtitle": "Assigned company assets, usage hours, fuel (This Project), preventive service & spares",
+    "fuelLabel": "Fuel Usage (This Project)",
+    "hoursLabel": "Productive Hours (This Project)",
+    "opCostLabel": "Op Cost (This Project)"
   },
   "manpower": {
     "title": "Manpower & Direct Expenses"
   },
   "analytics": {
-    "title": "4M Construction Analytics & EVM"
+    "title": "4M Construction Analytics & EVM",
+    "projectScopeLabel": "Project-Filtered Metrics (This Project)"
   }
 }

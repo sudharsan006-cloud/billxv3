@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import {
   ContractType,
   EquipmentStatus,
+  LocationType,
   OrgType,
   OwnershipType,
   PrismaClient,
@@ -105,6 +106,22 @@ async function seed() {
       organizationId: ownerOrg.id,
       preferredLanguage: 'en',
     },
+    {
+      id: '20000000-0000-0000-0000-000000000005',
+      name: 'Senthil Storekeeper',
+      email: 'storekeeper@billxv3.com',
+      role: UserRole.STOREKEEPER,
+      organizationId: mainOrg.id,
+      preferredLanguage: 'en',
+    },
+    {
+      id: '20000000-0000-0000-0000-000000000006',
+      name: 'Lakshmi Finance',
+      email: 'finance@billxv3.com',
+      role: UserRole.FINANCIER,
+      organizationId: mainOrg.id,
+      preferredLanguage: 'en',
+    },
   ];
 
   for (const u of usersToSeed) {
@@ -139,7 +156,7 @@ async function seed() {
   });
 
   // Assign PM, Engineer, and Investor to sample project
-  for (const u of usersToSeed.slice(1)) {
+  for (const u of usersToSeed.slice(1, 4)) {
     await prisma.projectMember.upsert({
       where: { projectId_userId: { projectId: project.id, userId: u.id } },
       update: {},
@@ -615,6 +632,29 @@ async function seed() {
     }
   }
 
+  await prisma.location.upsert({
+    where: { code: 'WH-CENTRAL' },
+    update: {},
+    create: {
+      id: '42000000-0000-0000-0000-000000000001',
+      code: 'WH-CENTRAL',
+      name: 'Central Company Warehouse (Trichy)',
+      locationType: LocationType.CENTRAL_WAREHOUSE,
+    },
+  });
+
+  await prisma.location.upsert({
+    where: { code: 'SITE-NH45' },
+    update: {},
+    create: {
+      id: '42000000-0000-0000-0000-000000000002',
+      code: 'SITE-NH45',
+      name: 'NH-45 Bypass Site Store',
+      locationType: LocationType.PROJECT_SITE,
+      projectId: project.id,
+    },
+  });
+
   for (let i = 1; i <= 10; i++) {
     const eqId = `50000000-0000-0000-0000-${String(i).padStart(12, '0')}`;
     const existingEq = await prisma.equipment.findFirst({ where: { id: eqId } });
@@ -624,10 +664,14 @@ async function seed() {
           id: eqId,
           projectId: null,
           assetCode: `LOR-${String(i).padStart(3, '0')}`,
+          assetType: 'TIPPER_LORRY',
           name: `Tipper Lorry #${i}`,
           make: 'Tata Motors',
           model: 'Prima 2830.K',
           capacity: '16 Cum',
+          registrationNumber: `TN-45-BX-${String(i).padStart(4, '0')}`,
+          manufactureYear: 2024,
+          ownerName: 'BillX Infra Pvt Ltd',
           ownership: OwnershipType.OWNED,
           hourlyRate: 1850,
           serviceIntervalHours: 250,

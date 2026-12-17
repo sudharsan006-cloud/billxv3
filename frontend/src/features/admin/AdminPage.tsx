@@ -193,10 +193,11 @@ export function AdminPage() {
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
               >
                 <option value="ADMIN">Admin</option>
+                <option value="STOREKEEPER">Storekeeper / Fleet Manager</option>
                 <option value="PROJECT_MANAGER">Project Manager</option>
                 <option value="SITE_ENGINEER">Site Engineer</option>
-                <option value="INVESTOR">Investor</option>
                 <option value="FINANCIER">Financier</option>
+                <option value="INVESTOR">Investor</option>
               </select>
             </div>
             <div>

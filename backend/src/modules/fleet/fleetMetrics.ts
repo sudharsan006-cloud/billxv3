@@ -64,3 +64,62 @@ export function isServiceDue(currentMeterHours: number, nextServiceHours: number
     hoursRemaining: remaining,
   };
 }
+
+export interface CompanyEquipmentSummary {
+  totalCount: number;
+  allocatedCount: number;
+  maintenanceCount: number;
+  brokenCount: number;
+  idleCount: number;
+  retiredCount: number;
+  unallocatedCount: number;
+  availableCount: number;
+}
+
+/**
+ * Computes company fleet availability according to:
+ * TotalOwned = Assigned + Available + UnderMaintenance + Broken (+ Idle / Retired)
+ * Assets in MAINTENANCE, BROKEN, IDLE, or RETIRED never count as Available or Assigned.
+ */
+export function computeCompanyEquipmentSummary(
+  items: Array<{ status: string; assignments?: Array<{ status?: string }> }>
+): CompanyEquipmentSummary {
+  let totalCount = 0;
+  let allocatedCount = 0;
+  let maintenanceCount = 0;
+  let brokenCount = 0;
+  let idleCount = 0;
+  let retiredCount = 0;
+  let availableCount = 0;
+
+  for (const eq of items) {
+    if (eq.status === 'RETIRED') {
+      retiredCount++;
+      continue;
+    }
+    totalCount++;
+    const hasActiveAlloc = (eq.assignments || []).some((a) => !a.status || a.status === 'ACTIVE');
+    if (eq.status === 'MAINTENANCE') {
+      maintenanceCount++;
+    } else if (eq.status === 'BROKEN') {
+      brokenCount++;
+    } else if (eq.status === 'IDLE') {
+      idleCount++;
+    } else if (hasActiveAlloc) {
+      allocatedCount++;
+    } else {
+      availableCount++;
+    }
+  }
+
+  return {
+    totalCount,
+    allocatedCount,
+    maintenanceCount,
+    brokenCount,
+    idleCount,
+    retiredCount,
+    unallocatedCount: Math.max(0, totalCount - allocatedCount),
+    availableCount,
+  };
+}

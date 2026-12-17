@@ -48,20 +48,21 @@ const addMemberSchema = z.object({
   roleInProject: z.nativeEnum(UserRole).optional().nullable(),
 });
 
-// GET /api/projects — Strictly scoped to user's assigned/funded projects (Admin sees all)
+// GET /api/projects — Strictly scoped to user's assigned/funded projects (Admin, Storekeeper, Financier see all)
 router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, res) => {
   const { userId, role } = req.auth!;
-  const where =
-    role === UserRole.ADMIN
-      ? {}
-      : {
-          OR: [
-            { members: { some: { userId } } },
-            ...(role === UserRole.INVESTOR
-              ? [{ investments: { some: { investor: { userId } } } }]
-              : []),
-          ],
-        };
+  const hasCompanyProjectList =
+    role === UserRole.ADMIN || role === UserRole.STOREKEEPER || role === UserRole.FINANCIER;
+  const where = hasCompanyProjectList
+    ? {}
+    : {
+        OR: [
+          { members: { some: { userId } } },
+          ...(role === UserRole.INVESTOR
+            ? [{ investments: { some: { investor: { userId } } } }]
+            : []),
+        ],
+      };
 
   const projects = await prisma.project.findMany({
     where,
@@ -84,6 +85,7 @@ router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, r
     },
   });
 
+  const isStorekeeper = role === UserRole.STOREKEEPER;
   const formatted = projects.map((p) => {
     const totalReceived = p.raBills.reduce((s, r) => s + Number(r.paidAmount), 0);
     const totalCertified = p.raBills.reduce((s, r) => s + Number(r.certifiedAmount), 0);
@@ -98,19 +100,19 @@ router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, r
       name: p.name,
       projectType: p.projectType,
       location: p.location,
-      clientName: p.clientName,
-      contractValue: Number(p.contractValue),
-      plannedProfit: Number(p.plannedProfit),
-      plannedBudget,
+      clientName: isStorekeeper ? null : p.clientName,
+      contractValue: isStorekeeper ? 0 : Number(p.contractValue),
+      plannedProfit: isStorekeeper ? 0 : Number(p.plannedProfit),
+      plannedBudget: isStorekeeper ? 0 : plannedBudget,
       startDate: p.startDate,
       endDate: p.endDate,
       status: p.status,
-      billingConfig: p.billingConfig,
+      billingConfig: isStorekeeper ? null : p.billingConfig,
       counts: p._count,
-      totalReceived,
-      totalCertified,
-      totalExpenses,
-      budgetUsedPct,
+      totalReceived: isStorekeeper ? 0 : totalReceived,
+      totalCertified: isStorekeeper ? 0 : totalCertified,
+      totalExpenses: isStorekeeper ? 0 : totalExpenses,
+      budgetUsedPct: isStorekeeper ? 0 : budgetUsedPct,
       createdAt: p.createdAt,
     };
   });
@@ -236,6 +238,20 @@ router.get(
         boqVersions: { orderBy: { versionNumber: 'desc' } },
       },
     });
+    if (project && req.auth!.role === UserRole.STOREKEEPER) {
+      res.json({
+        success: true,
+        data: {
+          ...project,
+          contractValue: 0,
+          plannedProfit: 0,
+          plannedBudget: 0,
+          billingConfig: null,
+          contracts: [],
+        },
+      });
+      return;
+    }
     res.json({ success: true, data: project });
   }
 );

@@ -40,6 +40,18 @@ describe('Phase 3 V2 -> V3 Non-Destructive Migration & Legacy Excel Regression',
     const tktrRa3 = transformed.raBills.find((b) => b.legacyId === 'RA-003-TKTR0001');
     expect(tktrRa3).toBeDefined();
     expect(tktrRa3!.stage).toBe('APPROVED');
+
+    // Acceptance Test 8: Sum of legacy V2 material expenses equals derived V3 ledger issue totals
+    const legacyMaterialSum = transformed.expenses
+      .filter((e) => e.expenseType === 'MATERIAL')
+      .reduce((s, e) => s + e.amount, 0);
+    const derivedLedgerIssueSum = transformed.stockLedgerEntries
+      .filter((e) => e.movementType === 'SITE_ISSUE')
+      .reduce((s, e) => s + e.totalCost, 0);
+    expect(legacyMaterialSum).toBeGreaterThan(0);
+    expect(derivedLedgerIssueSum).toBeCloseTo(legacyMaterialSum, 2);
+    expect(transformed.poolMaterials.length).toBeGreaterThanOrEqual(3);
+    expect(transformed.poolEquipment.length).toBeGreaterThanOrEqual(1);
   });
 
   it('supports dry-run mode without touching database and clean batch rollback', async () => {

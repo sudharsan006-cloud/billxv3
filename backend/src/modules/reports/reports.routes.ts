@@ -43,7 +43,9 @@ async function buildProjectSummary(projectId: string) {
       select: { poNumber: true, totalAmount: true, expectedDate: true },
     }),
     prisma.equipment.findMany({
-      where: { projectId },
+      where: {
+        OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
+      },
       select: { assetCode: true, name: true, currentMeterHours: true, nextServiceHours: true },
     }),
   ]);
