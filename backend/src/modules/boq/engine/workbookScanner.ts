@@ -88,7 +88,7 @@ const TAMIL_HEADER_KEYWORDS = [
 ];
 
 const SUBTOTAL_REGEX =
-  /^\s*(?:sub[\s-]*total|grand[\s-]*total|net[\s-]*total|total\s*(?:$|[:(\-]|\b(?:for|amount|amt|cost|value|boq|tender|contract|estimate|section|page|bill|c\/f|b\/f|rs|inr|excl|incl|carried|brought|in\s+(?:figures|words)))|quoted\s+rate\s+in\s+(?:figures|words)|tendered\s+rate\s+in\s+(?:figures|words)|net\s+amount\s+in\s+(?:figures|words)|carried[\s]+forward|brought[\s]+forward|c\/f|b\/f|balance[\s]+c\/f|amount[\s]+in[\s]+words|rupees[\s]+in[\s]+words|say[\s]+rs|round[\s-]*off|(?:துணை[\s-]*)?மொத்த(?:ம்|த்?\s*தொகை)|கூட்டுத்தொகை)/i;
+  /^\s*(?:sub[\s-]*total|grand[\s-]*total|net[\s-]*total|indicative[\s-]*total|total\s*(?:$|[:(\-]|\b(?:for|amount|amt|cost|value|boq|tender|contract|estimate|section|page|bill|c\/f|b\/f|rs|inr|excl|incl|carried|brought|in\s+(?:figures|words)))|quoted\s+rate\s+in\s+(?:figures|words)|tendered\s+rate\s+in\s+(?:figures|words)|net\s+amount\s+in\s+(?:figures|words)|carried[\s]+forward|brought[\s]+forward|c\/f|b\/f|balance[\s]+c\/f|amount[\s]+in[\s]+words|rupees[\s]+in[\s]+words|say[\s]+rs|round[\s-]*off|(?:துணை[\s-]*)?மொத்த(?:ம்|த்?\s*தொகை)|கூட்டுத்தொகை)/i;
 
 const FOOTER_NOISE_REGEX =
   /^\s*(?:say\s+rupees|amount\s+in\s+words|rupees\s+in\s+words|inr\s+zero\s+only|zero\s+only|note\s*:|disclaimer\s*:|e\.?\s*&\s*o\.?\s*e\.?|authorized\s+signatory|authorised\s+signatory|prepared\s+by\s*:|checked\s+by\s*:|approved\s+by\s*:|verified\s+by\s*:|reviewed\s+by\s*:|page\s+\d+\s+of\s+\d+|continued\s+on\s+next)/i;
@@ -258,11 +258,13 @@ function looksLikeHeaderRow(row: ScannedRow): boolean {
 }
 
 function looksLikeSubtotalRow(row: ScannedRow): boolean {
-  if (row.isBlank || row.isFullRowMerge) return false;
+  if (row.isBlank) return false;
   const texts = row.cells.map((c) => c.formattedText.trim()).filter(Boolean);
   if (texts.length === 0) return false;
-  // Never skip a full priced BOQ line item (e.g., "Total station survey", qty, rate, amount)
   const numericCount = row.cells.filter(isNumericOrCurrencyCell).length;
+  // Pure single-cell full-row merges with no numeric values are section title banners, not totals
+  if (row.isFullRowMerge && numericCount === 0 && texts.length <= 1) return false;
+  // Never skip a full priced BOQ line item (e.g., "Total station survey", qty, rate, amount)
   const hasUnitToken = texts.some((t) =>
     /^(cum|sqm|rmt|rm|kg|kgs|mt|nos|no|ls|ea|ltr|litre|bag|bags|m3|m2|m³|m²|hr|hrs|day|days|shift|ps|%)$/i.test(t)
   );

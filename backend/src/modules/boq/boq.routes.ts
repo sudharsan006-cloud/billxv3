@@ -145,6 +145,7 @@ const importConfigureSchema = z.object({
     z.object({
       rowKey: z.string().min(1),
       excluded: z.boolean().optional(),
+      reviewed: z.boolean().optional(),
       itemCode: z.string().max(60).optional(),
       description: z.string().optional(),
       unit: z.string().max(30).optional(),

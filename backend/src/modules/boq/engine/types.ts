@@ -358,6 +358,7 @@ export interface ValidatedBoqRow {
   catalogSuggestions: Array<{ dsrCode: string; description: string; unit: string }>;
   customAttributes: Record<string, CustomAttributeValue>;
   validationStatus: ValidationStatus;
+  reviewed: boolean;
   issues: ValidationIssue[];
   excluded: boolean;
   extraQuantities?: {
@@ -385,6 +386,7 @@ export interface ValidationSummary {
   validRows: number;
   warningRows: number;
   reviewRows: number;
+  reviewedRows: number;
   invalidRows: number;
   excludedRows: number;
   skippedSubtotals: number;
@@ -445,6 +447,7 @@ export interface UserImportConfiguration {
   rowOverrides?: Array<{
     rowKey: string;
     excluded?: boolean;
+    reviewed?: boolean;
     itemCode?: string;
     description?: string;
     unit?: string;

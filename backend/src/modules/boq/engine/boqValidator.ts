@@ -30,7 +30,10 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const r4 = (n: number) => Math.round((n + Number.EPSILON) * 10000) / 10000;
 
 const MAX_QTY_ABS = 99_999_999_999; // fits Decimal(15, 4) safely
+const MAX_RATE_ABS = 9_999_999_999_999; // fits Decimal(15, 2) safely
 const MAX_AMT_ABS = 9_999_999_999_999; // fits Decimal(18, 2) safely
+const MAX_ITEM_CODE_LEN = 60; // matches VarChar(60)
+const MAX_UNIT_LEN = 30; // matches VarChar(30)
 
 // Dimensional groups for detecting incompatible unit expectations (never silently converts!)
 const UNIT_DIMENSIONS: Record<string, string> = {
@@ -303,7 +306,13 @@ export function validateWorkbookImport(params: {
     const depCol = getCol(mp, 'depth');
 
     const tableCustomFields = customFieldsByTable.get(table.tableId) ?? [];
-    let currentSection = cls.isNonBoq ? 'Extra / Non-BOQ Items' : 'General Scope';
+    // When a workbook carries multiple BOQ sheets, scope the default section to the sheet name
+    // so identical item codes (e.g. "1.1" on Civil BOQ and Electrical BOQ) disambiguate cleanly.
+    let currentSection = cls.isNonBoq
+      ? 'Extra / Non-BOQ Items'
+      : boqClasses.length > 1
+        ? ws.sheetName
+        : 'General Scope';
 
     const rowsInTable = ws.rows.filter(
       (r) => r.rowNumber > table.headerRowNumber && r.rowNumber <= table.endRow
@@ -423,12 +432,21 @@ export function validateWorkbookImport(params: {
         (rawItemNo ? `ITEM-${rawItemNo}` : `${cls.isNonBoq ? 'NBQ' : 'ITEM'}-${seq}`);
       seq++;
 
+      const excluded = Boolean(ov?.excluded);
+      const reviewed = Boolean(ov?.reviewed);
       const rowIssues: ValidationIssue[] = [];
 
-      // Check formula errors / missing cached values on cells in this row
+      // Check formula errors / missing cached values on cells in this row.
+      // When a user explicitly overrides Qty/Rate via rowOverrides, errors/missing cache on the
+      // overridden column (or computed amount column) are resolved because BillX recomputes Qty × Rate.
       for (const cell of row.cells) {
         if (cell.col < table.startCol || cell.col > table.endCol) continue;
+        const overriddenCell =
+          (cell.col === rateCol && ov?.unitRate !== undefined) ||
+          (cell.col === qtyCol && ov?.plannedQuantity !== undefined) ||
+          (cell.col === amtCol && (ov?.unitRate !== undefined || ov?.plannedQuantity !== undefined));
         if (cell.dataType === 'error') {
+          if (overriddenCell) continue;
           rowIssues.push({
             sheetName: ws.sheetName,
             tableId: table.tableId,
@@ -443,6 +461,7 @@ export function validateWorkbookImport(params: {
             message: `Formula error ${cell.errorToken} at ${ws.sheetName}!${cell.ref}.`,
           });
         } else if (cell.formula !== undefined && cell.hasCachedValue === false) {
+          if (overriddenCell) continue;
           rowIssues.push({
             sheetName: ws.sheetName,
             tableId: table.tableId,
@@ -476,49 +495,67 @@ export function validateWorkbookImport(params: {
         });
       }
 
-      // Context-aware duplicate handling:
-      // Same section + same code => blocking DUPLICATE_ITEM_CODE
-      // Different section + same code => preserve externalItemCode & disambiguate canonical itemCode!
+      // Context-aware duplicate handling (aligned with VarChar(60) persistence):
+      // - Excluded rows do NOT reserve item codes, so skipping a duplicate unblocks the kept row!
+      // - Same section + same (truncated 60-char) code => blocking DUPLICATE_ITEM_CODE
+      // - Different section + same code => preserve externalItemCode & disambiguate canonical itemCode!
       let canonicalItemCode = externalItemCode;
-      const sectionCodeKey = `${sectionName.trim().toLowerCase()}::${externalItemCode.trim().toLowerCase()}`;
-      if (seenSectionCode.has(sectionCodeKey)) {
+      const truncatedExternal = externalItemCode.trim().slice(0, MAX_ITEM_CODE_LEN);
+      if (externalItemCode.trim().length > MAX_ITEM_CODE_LEN) {
         rowIssues.push({
           sheetName: ws.sheetName,
           tableId: table.tableId,
           rowNumber: row.rowNumber,
           colIndex: itemCodeCol ?? undefined,
-          itemCode: externalItemCode,
+          itemCode: truncatedExternal,
           field: 'itemCode',
-          code: 'DUPLICATE_ITEM_CODE',
+          code: 'OVERFLOW_PRECISION',
           status: 'INVALID',
           severity: 'ERROR',
           originalValue: externalItemCode,
-          message: `Row ${row.rowNumber}: Duplicate item code "${externalItemCode}" within section "${sectionName}".`,
-        });
-      } else if (usedCanonicalCodes.has(externalItemCode.toLowerCase())) {
-        const count = (usedCanonicalCodes.get(externalItemCode.toLowerCase()) ?? 1) + 1;
-        usedCanonicalCodes.set(externalItemCode.toLowerCase(), count);
-        canonicalItemCode = `${sectionSlug(sectionName)}-${externalItemCode}-${count}`.slice(0, 60);
-        rowIssues.push({
-          sheetName: ws.sheetName,
-          tableId: table.tableId,
-          rowNumber: row.rowNumber,
-          colIndex: itemCodeCol ?? undefined,
-          itemCode: canonicalItemCode,
-          field: 'itemCode',
-          code: 'DUPLICATE_ITEM_DISAMBIGUATED',
-          status: 'REQUIRES_REVIEW',
-          severity: 'AMBIGUOUS',
-          originalValue: externalItemCode,
-          suggestedValue: canonicalItemCode,
-          message: `Row ${row.rowNumber}: Item code "${externalItemCode}" repeats in another section ("${sectionName}"). Disambiguated to "${canonicalItemCode}" while preserving original code.`,
+          suggestedValue: truncatedExternal,
+          message: `Row ${row.rowNumber}: Item code exceeds ${MAX_ITEM_CODE_LEN} characters — edit to avoid database truncation or collision.`,
         });
       }
-      seenSectionCode.add(sectionCodeKey);
-      usedCanonicalCodes.set(
-        canonicalItemCode.toLowerCase(),
-        usedCanonicalCodes.get(canonicalItemCode.toLowerCase()) ?? 1
-      );
+      const sectionCodeKey = `${sectionName.trim().toLowerCase()}::${truncatedExternal.toLowerCase()}`;
+      if (!excluded) {
+        if (seenSectionCode.has(sectionCodeKey)) {
+          rowIssues.push({
+            sheetName: ws.sheetName,
+            tableId: table.tableId,
+            rowNumber: row.rowNumber,
+            colIndex: itemCodeCol ?? undefined,
+            itemCode: externalItemCode,
+            field: 'itemCode',
+            code: 'DUPLICATE_ITEM_CODE',
+            status: 'INVALID',
+            severity: 'ERROR',
+            originalValue: externalItemCode,
+            message: `Row ${row.rowNumber}: Duplicate item code "${externalItemCode}" within section "${sectionName}".`,
+          });
+        } else if (usedCanonicalCodes.has(truncatedExternal.toLowerCase())) {
+          const count = (usedCanonicalCodes.get(truncatedExternal.toLowerCase()) ?? 1) + 1;
+          usedCanonicalCodes.set(truncatedExternal.toLowerCase(), count);
+          canonicalItemCode = `${sectionSlug(sectionName)}-${truncatedExternal}-${count}`.slice(0, MAX_ITEM_CODE_LEN);
+          rowIssues.push({
+            sheetName: ws.sheetName,
+            tableId: table.tableId,
+            rowNumber: row.rowNumber,
+            colIndex: itemCodeCol ?? undefined,
+            itemCode: canonicalItemCode,
+            field: 'itemCode',
+            code: 'DUPLICATE_ITEM_DISAMBIGUATED',
+            status: 'REQUIRES_REVIEW',
+            severity: 'AMBIGUOUS',
+            originalValue: externalItemCode,
+            suggestedValue: canonicalItemCode,
+            message: `Row ${row.rowNumber}: Item code "${externalItemCode}" repeats in another section ("${sectionName}"). Disambiguated to "${canonicalItemCode}" while preserving original code.`,
+          });
+        }
+        seenSectionCode.add(sectionCodeKey);
+        const canonKey = canonicalItemCode.slice(0, MAX_ITEM_CODE_LEN).toLowerCase();
+        usedCanonicalCodes.set(canonKey, usedCanonicalCodes.get(canonKey) ?? 1);
+      }
 
       // Unit normalization (aliases only — NEVER silent dimension conversion!)
       const effectiveRawUnit = ov?.unit !== undefined ? ov.unit : rawUnit;
@@ -536,6 +573,21 @@ export function validateWorkbookImport(params: {
           status: 'INVALID',
           severity: 'ERROR',
           message: `Row ${row.rowNumber}: Unit is missing.`,
+        });
+      } else if (effectiveUnit.length > MAX_UNIT_LEN) {
+        rowIssues.push({
+          sheetName: ws.sheetName,
+          tableId: table.tableId,
+          rowNumber: row.rowNumber,
+          colIndex: unitCol ?? undefined,
+          itemCode: canonicalItemCode,
+          field: 'unit',
+          code: 'OVERFLOW_PRECISION',
+          status: 'INVALID',
+          severity: 'ERROR',
+          originalValue: effectiveRawUnit,
+          suggestedValue: 'nos',
+          message: `Row ${row.rowNumber}: Unit "${effectiveUnit}" exceeds ${MAX_UNIT_LEN} characters — edit to a valid IS 1200 unit.`,
         });
       } else if (unitNorm.ambiguous || unitNorm.unit === 'Other') {
         rowIssues.push({
@@ -690,6 +742,20 @@ export function validateWorkbookImport(params: {
           severity: 'ERROR',
           originalValue: rawRate,
           message: `Row ${row.rowNumber}: Negative Rate "${rateParsed.value}" is not allowed.`,
+        });
+      } else if (Math.abs(rateParsed.value) > MAX_RATE_ABS) {
+        rowIssues.push({
+          sheetName: ws.sheetName,
+          tableId: table.tableId,
+          rowNumber: row.rowNumber,
+          colIndex: rateCol ?? undefined,
+          itemCode: canonicalItemCode,
+          field: 'unitRate',
+          code: 'OVERFLOW_PRECISION',
+          status: 'INVALID',
+          severity: 'ERROR',
+          originalValue: rawRate,
+          message: `Row ${row.rowNumber}: Unit rate exceeds Decimal(15,2) storage range.`,
         });
       }
 
@@ -884,9 +950,20 @@ export function validateWorkbookImport(params: {
             }
           : undefined;
 
-      const excluded = Boolean(ov?.excluded);
+      const rawRowStatus = worstStatus(rowIssues);
+      // Reviewed/approved clears non-blocking WARNING / REQUIRES_REVIEW statuses while preserving
+      // audit issues — NEVER clears blocking INVALID errors!
+      const effectiveStatus: ValidationStatus =
+        reviewed && rawRowStatus !== 'INVALID' ? 'VALID' : rawRowStatus;
+      const effectiveReviewed = reviewed && rawRowStatus !== 'INVALID';
+
       if (!excluded) {
-        globalIssues.push(...rowIssues);
+        // Keep blocking errors always in globalIssues; only suppress non-blocking warnings from
+        // summary ambiguity flag when the row has been explicitly reviewed.
+        for (const iss of rowIssues) {
+          if (effectiveReviewed && iss.status !== 'INVALID') continue;
+          globalIssues.push(iss);
+        }
       }
       sectionsSet.add(sectionName);
 
@@ -916,7 +993,8 @@ export function validateWorkbookImport(params: {
         catalogMatchStatus,
         catalogSuggestions,
         customAttributes,
-        validationStatus: worstStatus(rowIssues),
+        validationStatus: effectiveStatus,
+        reviewed: effectiveReviewed,
         issues: rowIssues,
         excluded,
         extraQuantities,
@@ -1025,6 +1103,7 @@ export function validateWorkbookImport(params: {
   const validRows = activeItems.filter((i) => i.validationStatus === 'VALID').length;
   const warningRows = activeItems.filter((i) => i.validationStatus === 'WARNING').length;
   const reviewRows = activeItems.filter((i) => i.validationStatus === 'REQUIRES_REVIEW').length;
+  const reviewedRows = activeItems.filter((i) => i.reviewed).length;
   const invalidRows = activeItems.filter((i) => i.validationStatus === 'INVALID').length;
 
   return {
@@ -1037,6 +1116,7 @@ export function validateWorkbookImport(params: {
       validRows,
       warningRows,
       reviewRows,
+      reviewedRows,
       invalidRows,
       excludedRows: items.length - activeItems.length,
       skippedSubtotals,

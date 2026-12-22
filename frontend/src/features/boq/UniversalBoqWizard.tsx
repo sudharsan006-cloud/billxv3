@@ -4,13 +4,17 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
+  Edit3,
   FileSpreadsheet,
   Link2,
   Layers,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
@@ -121,9 +125,44 @@ interface ValidationRow {
   pricingType: string;
   isNonBoq: boolean;
   validationStatus: 'VALID' | 'WARNING' | 'REQUIRES_REVIEW' | 'INVALID';
+  reviewed?: boolean;
   excluded: boolean;
   issues: Array<{ code: string; message: string; cellRef?: string; status: string }>;
 }
+
+interface RowOverrideEntry {
+  rowKey: string;
+  excluded?: boolean;
+  reviewed?: boolean;
+  itemCode?: string;
+  description?: string;
+  unit?: string;
+  plannedQuantity?: number;
+  unitRate?: number;
+  pricingType?: 'UNIT_RATE' | 'LUMP_SUM' | 'PERCENTAGE' | 'PROVISIONAL_SUM' | 'DAYWORK';
+  isNonBoq?: boolean;
+  sectionName?: string;
+}
+
+interface RowEditDraft {
+  itemCode: string;
+  sectionName: string;
+  description: string;
+  unit: string;
+  plannedQuantity: string;
+  unitRate: string;
+  pricingType: 'UNIT_RATE' | 'LUMP_SUM' | 'PERCENTAGE' | 'PROVISIONAL_SUM' | 'DAYWORK';
+  isNonBoq: boolean;
+}
+
+const IS1200_UNIT_SUGGESTIONS = ['cum', 'sqm', 'rmt', 'kg', 'mt', 'nos', 'ls', 'litre', 'bag', 'shift'];
+const PRICING_TYPES: RowEditDraft['pricingType'][] = [
+  'UNIT_RATE',
+  'LUMP_SUM',
+  'PERCENTAGE',
+  'PROVISIONAL_SUM',
+  'DAYWORK',
+];
 
 interface DiffSummary {
   baseVersionNumber: number | null;
@@ -212,7 +251,10 @@ export function UniversalBoqWizard({
   const [validationItems, setValidationItems] = useState<ValidationRow[]>([]);
   const [validationSummary, setValidationSummary] = useState<any>(null);
   const [valFilter, setValFilter] = useState<'ALL' | 'VALID' | 'WARNING' | 'REQUIRES_REVIEW' | 'INVALID'>('ALL');
-  const [rowExclusions, setRowExclusions] = useState<Map<string, boolean>>(new Map());
+  const [rowOverrides, setRowOverrides] = useState<Map<string, RowOverrideEntry>>(new Map());
+  const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<RowEditDraft | null>(null);
+  const [editError, setEditError] = useState('');
   const [diffSummary, setDiffSummary] = useState<DiffSummary | null>(null);
 
   // Commit options
@@ -262,7 +304,10 @@ export function UniversalBoqWizard({
       setDupWarning(d.duplicateUploadWarning || null);
       setScanSummary(d.scan);
       setAiAssistInfo(d.aiAssist || null);
-      setRowExclusions(new Map());
+      setRowOverrides(new Map());
+      setEditingRowKey(null);
+      setEditDraft(null);
+      setEditError('');
       setConfirmed(false);
       setIdemKey(makeIdemKey());
       applyPipelineData(d);
@@ -277,8 +322,8 @@ export function UniversalBoqWizard({
     }
   };
 
-  const buildCurrentConfig = (overrideExclusions?: Map<string, boolean>) => {
-    const exclMap = overrideExclusions ?? rowExclusions;
+  const buildCurrentConfig = (overrideMap?: Map<string, RowOverrideEntry>) => {
+    const ovMap = overrideMap ?? rowOverrides;
     return {
       classifications: classifications.map((c) => ({
         tableId: c.tableId,
@@ -309,33 +354,171 @@ export function UniversalBoqWizard({
         relationshipId: r.relationshipId,
         status: r.status,
       })),
-      rowOverrides: Array.from(exclMap.entries()).map(([rowKey, excluded]) => ({
-        rowKey,
-        excluded,
-      })),
+      rowOverrides: Array.from(ovMap.values()),
     };
   };
 
-  const syncConfigure = async (goToStep?: number, overrideExclusions?: Map<string, boolean>) => {
-    if (!batchId) return;
+  const syncConfigure = async (
+    goToStep?: number,
+    overrideMap?: Map<string, RowOverrideEntry>
+  ): Promise<boolean> => {
+    if (!batchId) return false;
     setError('');
     setBusy(true);
     try {
-      const res = await api.patch(`/boq/projects/${projectId}/imports/${batchId}/configure`, buildCurrentConfig(overrideExclusions));
+      const res = await api.patch(
+        `/boq/projects/${projectId}/imports/${batchId}/configure`,
+        buildCurrentConfig(overrideMap)
+      );
       applyPipelineData(res.data.data);
       if (goToStep === 8) {
         const diffRes = await api.get(`/boq/projects/${projectId}/imports/${batchId}/diff`);
         setDiffSummary(diffRes.data.data);
       }
       if (goToStep) setStep(goToStep);
+      return true;
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
           'Failed to apply configuration.'
       );
+      return false;
     } finally {
       setBusy(false);
     }
+  };
+
+  const hasRowEdits = (rowKey: string): boolean => {
+    const ov = rowOverrides.get(rowKey);
+    if (!ov) return false;
+    return (
+      ov.itemCode !== undefined ||
+      ov.description !== undefined ||
+      ov.unit !== undefined ||
+      ov.plannedQuantity !== undefined ||
+      ov.unitRate !== undefined ||
+      ov.pricingType !== undefined ||
+      ov.isNonBoq !== undefined ||
+      ov.sectionName !== undefined
+    );
+  };
+
+  const openRowEditor = (row: ValidationRow) => {
+    const ov = rowOverrides.get(row.rowKey);
+    setEditError('');
+    setEditingRowKey(row.rowKey);
+    setEditDraft({
+      itemCode: ov?.itemCode ?? row.externalItemCode,
+      sectionName: ov?.sectionName ?? row.sectionName,
+      description: ov?.description ?? row.description,
+      unit: ov?.unit ?? row.unit,
+      plannedQuantity: String(ov?.plannedQuantity ?? row.plannedQuantity),
+      unitRate: String(ov?.unitRate ?? row.unitRate),
+      pricingType: (ov?.pricingType ?? row.pricingType) as RowEditDraft['pricingType'],
+      isNonBoq: ov?.isNonBoq ?? row.isNonBoq,
+    });
+  };
+
+  const saveRowEdit = async (rowKey: string, markReviewed: boolean) => {
+    if (!editDraft) return;
+    const qtyNum = Number(editDraft.plannedQuantity.trim());
+    const rateNum = Number(editDraft.unitRate.trim());
+    if (!editDraft.description.trim()) {
+      setEditError('Description is required.');
+      return;
+    }
+    if (!editDraft.unit.trim()) {
+      setEditError('Unit is required.');
+      return;
+    }
+    if (editDraft.unit.trim().length > 30) {
+      setEditError('Unit must be 30 characters or fewer.');
+      return;
+    }
+    if (!editDraft.plannedQuantity.trim() || !Number.isFinite(qtyNum) || qtyNum < 0) {
+      setEditError('Quantity must be a valid non-negative number.');
+      return;
+    }
+    if (!editDraft.unitRate.trim() || !Number.isFinite(rateNum) || rateNum < 0) {
+      setEditError('Unit Rate must be a valid non-negative number.');
+      return;
+    }
+    if (editDraft.itemCode.trim().length > 60) {
+      setEditError('Item Code must be 60 characters or fewer.');
+      return;
+    }
+
+    setEditError('');
+    const prev = rowOverrides.get(rowKey);
+    const next = new Map(rowOverrides);
+    next.set(rowKey, {
+      ...prev,
+      rowKey,
+      itemCode: editDraft.itemCode.trim(),
+      sectionName: editDraft.sectionName.trim() || 'General Scope',
+      description: editDraft.description.trim(),
+      unit: editDraft.unit.trim(),
+      plannedQuantity: qtyNum,
+      unitRate: rateNum,
+      pricingType: editDraft.pricingType,
+      isNonBoq: editDraft.isNonBoq,
+      reviewed: markReviewed ? true : prev?.reviewed,
+    });
+    const ok = await syncConfigure(7, next);
+    if (ok) {
+      setRowOverrides(next);
+      setEditingRowKey(null);
+      setEditDraft(null);
+    }
+  };
+
+  const resetRowEdit = async (rowKey: string) => {
+    const prev = rowOverrides.get(rowKey);
+    const next = new Map(rowOverrides);
+    if (prev?.excluded) {
+      next.set(rowKey, { rowKey, excluded: true });
+    } else {
+      next.delete(rowKey);
+    }
+    const ok = await syncConfigure(7, next);
+    if (ok) {
+      setRowOverrides(next);
+      setEditingRowKey(null);
+      setEditDraft(null);
+      setEditError('');
+    }
+  };
+
+  const toggleRowReviewed = async (row: ValidationRow) => {
+    if (row.validationStatus === 'INVALID' || row.excluded) return;
+    const prev = rowOverrides.get(row.rowKey);
+    const next = new Map(rowOverrides);
+    const nextReviewed = !row.reviewed;
+    next.set(row.rowKey, { ...prev, rowKey: row.rowKey, reviewed: nextReviewed });
+    const ok = await syncConfigure(7, next);
+    if (ok) setRowOverrides(next);
+  };
+
+  const markAllReviewableRows = async (reviewedValue: boolean) => {
+    const next = new Map(rowOverrides);
+    let changed = 0;
+    for (const row of validationItems) {
+      if (row.excluded || row.validationStatus === 'INVALID') continue;
+      if (reviewedValue && (row.validationStatus === 'WARNING' || row.validationStatus === 'REQUIRES_REVIEW')) {
+        const prev = next.get(row.rowKey);
+        next.set(row.rowKey, { ...prev, rowKey: row.rowKey, reviewed: true });
+        changed++;
+      } else if (!reviewedValue && row.reviewed) {
+        const prev = next.get(row.rowKey);
+        if (prev) {
+          next.set(row.rowKey, { ...prev, reviewed: false });
+          changed++;
+        }
+      }
+    }
+    if (changed === 0) return;
+    const ok = await syncConfigure(7, next);
+    if (ok) setRowOverrides(next);
   };
 
   const handleCommit = async () => {
@@ -850,116 +1033,402 @@ export function UniversalBoqWizard({
       )}
 
       {/* Step 7: Validation Preview */}
-      {step === 7 && validationSummary && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-slate-900">Validation Preview</h2>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setStep(6)} className="px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold">Back</button>
-              <button
-                type="button"
-                disabled={busy || validationSummary.hasBlockingErrors}
-                onClick={() => syncConfigure(8)}
-                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-50"
-              >
-                {busy ? t('app.loading') : 'Review Version Diff & Confirm'}
-              </button>
+      {step === 7 && validationSummary && (() => {
+        const activeRowCount = Math.max(0, (validationSummary.totalRows || 0) - (validationSummary.excludedRows || 0));
+        const reviewableCount = (validationSummary.warningRows || 0) + (validationSummary.reviewRows || 0);
+        const reviewedCount = validationSummary.reviewedRows || validationItems.filter((r) => !r.excluded && r.reviewed).length;
+        const canProceedToDiff = !busy && !validationSummary.hasBlockingErrors && activeRowCount > 0;
+        const draftQty = editDraft ? Number(editDraft.plannedQuantity) : 0;
+        const draftRate = editDraft ? Number(editDraft.unitRate) : 0;
+        const draftTotal = Number.isFinite(draftQty) && Number.isFinite(draftRate) ? draftQty * draftRate : 0;
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">Validation Preview</h2>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setStep(6)} className="px-3 py-2 rounded-lg border border-slate-300 text-sm font-semibold">Back</button>
+                <button
+                  type="button"
+                  disabled={!canProceedToDiff}
+                  onClick={() => syncConfigure(8)}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-50"
+                >
+                  {busy ? t('app.loading') : 'Review Version Diff & Confirm'}
+                </button>
+              </div>
+            </div>
+
+            {activeRowCount === 0 && (
+              <FormAlert type="error" message="No active BOQ rows remain to import. Uncheck Skip on at least one item or upload a workbook with data rows." />
+            )}
+            {validationSummary.hasBlockingErrors && (
+              <FormAlert type="error" message="Blocking errors remain — click Edit to fix each red row or Skip it before proceeding to Step 8." />
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center text-xs">
+              <div className="rounded-lg border p-2.5 bg-white"><div className="text-lg font-bold">{validationSummary.totalRows}</div>Total</div>
+              <div className="rounded-lg border border-emerald-200 p-2.5 bg-emerald-50 text-emerald-900">
+                <div className="text-lg font-bold">{validationSummary.validRows}</div>
+                Valid{reviewedCount > 0 ? ` (${reviewedCount} reviewed)` : ''}
+              </div>
+              <div className="rounded-lg border border-amber-200 p-2.5 bg-amber-50 text-amber-950"><div className="text-lg font-bold">{reviewableCount}</div>Optional Review</div>
+              <div className="rounded-lg border border-red-200 p-2.5 bg-red-50 text-red-900"><div className="text-lg font-bold">{validationSummary.invalidRows}</div>Blocking</div>
+              <div className="rounded-lg border p-2.5 bg-slate-50"><div className="text-sm font-bold">₹{Number(validationSummary.totalContractPlannedAmount).toLocaleString('en-IN')}</div>Contract Total</div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(['ALL', 'VALID', 'WARNING', 'REQUIRES_REVIEW', 'INVALID'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setValFilter(f)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                      valFilter === f ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    {f === 'INVALID' ? 'BLOCKING' : f.replace('_', ' ')}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {reviewableCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => markAllReviewableRows(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Mark All Reviewed ({reviewableCount})</span>
+                  </button>
+                )}
+                {reviewedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => markAllReviewableRows(false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Clear Reviewed</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <datalist id="ubiq-is1200-units">
+              {IS1200_UNIT_SUGGESTIONS.map((u) => (
+                <option key={u} value={u} />
+              ))}
+            </datalist>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[32rem]">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 sticky top-0 z-10 border-b border-slate-200">
+                  <tr>
+                    <th className="px-2.5 py-2">Skip</th>
+                    <th className="px-2.5 py-2">Source</th>
+                    <th className="px-2.5 py-2">Code</th>
+                    <th className="px-2.5 py-2">Description</th>
+                    <th className="px-2.5 py-2">Unit</th>
+                    <th className="px-2.5 py-2 text-right">Qty</th>
+                    <th className="px-2.5 py-2 text-right">Rate</th>
+                    <th className="px-2.5 py-2 text-right">Supplied / Calc</th>
+                    <th className="px-2.5 py-2">Status</th>
+                    <th className="px-2.5 py-2 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRows.map((row) => {
+                    const isEditing = editingRowKey === row.rowKey && editDraft !== null;
+                    const edited = hasRowEdits(row.rowKey);
+                    const canApprove =
+                      !row.excluded &&
+                      row.validationStatus !== 'INVALID' &&
+                      (row.validationStatus === 'WARNING' || row.validationStatus === 'REQUIRES_REVIEW' || row.reviewed);
+                    const badgeLabel =
+                      row.validationStatus === 'INVALID'
+                        ? 'BLOCKING'
+                        : row.validationStatus === 'REQUIRES_REVIEW'
+                          ? 'REVIEW'
+                          : row.reviewed
+                            ? 'REVIEWED'
+                            : row.validationStatus;
+
+                    return (
+                      <React.Fragment key={row.rowKey}>
+                        <tr className={row.excluded ? 'opacity-40 bg-slate-50' : row.validationStatus === 'INVALID' ? 'bg-red-50/70' : row.reviewed ? 'bg-emerald-50/40' : ''}>
+                          <td className="px-2.5 py-2">
+                            <input
+                              type="checkbox"
+                              aria-label={`Exclude row ${row.itemCode}`}
+                              checked={row.excluded}
+                              onChange={(e) => {
+                                const prev = rowOverrides.get(row.rowKey);
+                                const next = new Map(rowOverrides);
+                                next.set(row.rowKey, { ...prev, rowKey: row.rowKey, excluded: e.target.checked });
+                                void syncConfigure(7, next).then((ok) => {
+                                  if (ok) setRowOverrides(next);
+                                });
+                              }}
+                            />
+                          </td>
+                          <td className="px-2.5 py-2 font-mono">{row.sheetName}!R{row.rowNumber}</td>
+                          <td className="px-2.5 py-2 font-mono font-semibold">
+                            {row.itemCode}
+                            {row.isNonBoq && <div className="text-[10px] text-blue-800">NON-BOQ</div>}
+                            {edited && <div className="text-[10px] text-indigo-700">EDITED</div>}
+                          </td>
+                          <td className="px-2.5 py-2 max-w-xs">
+                            <div className="truncate font-medium" title={row.description}>{row.description}</div>
+                            <div className="text-[10px] text-slate-500">{row.sectionName}</div>
+                            {!row.reviewed && row.issues.slice(0, 2).map((iss, ii) => (
+                              <div key={ii} className={`text-[11px] ${iss.status === 'INVALID' ? 'text-red-800 font-semibold' : 'text-amber-900'}`}>
+                                {iss.message}
+                              </div>
+                            ))}
+                          </td>
+                          <td className="px-2.5 py-2 font-mono">{row.unit}</td>
+                          <td className="px-2.5 py-2 text-right font-mono">{row.plannedQuantity}</td>
+                          <td className="px-2.5 py-2 text-right font-mono">₹{row.unitRate.toLocaleString('en-IN')}</td>
+                          <td className="px-2.5 py-2 text-right font-mono">
+                            ₹{row.plannedAmount.toLocaleString('en-IN')}
+                            {row.suppliedAmount !== null && row.suppliedAmount !== row.calculatedAmount && (
+                              <div className="text-[10px] text-amber-800">Sheet: ₹{row.suppliedAmount.toLocaleString('en-IN')}</div>
+                            )}
+                          </td>
+                          <td className="px-2.5 py-2">
+                            <StatusBadge
+                              label={badgeLabel}
+                              tone={
+                                row.validationStatus === 'VALID'
+                                  ? 'emerald'
+                                  : row.validationStatus === 'INVALID'
+                                    ? 'red'
+                                    : 'amber'
+                              }
+                            />
+                          </td>
+                          <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busy || row.excluded}
+                                aria-label={`Edit row ${row.itemCode}`}
+                                onClick={() => (isEditing ? setEditingRowKey(null) : openRowEditor(row))}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold disabled:opacity-40"
+                              >
+                                <Edit3 className="w-3 h-3" aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                              {canApprove && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={row.reviewed ? `Unmark reviewed ${row.itemCode}` : `Approve row ${row.itemCode}`}
+                                  onClick={() => toggleRowReviewed(row)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border font-semibold disabled:opacity-40 ${
+                                    row.reviewed
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                                      : 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  <Check className="w-3 h-3" aria-hidden="true" />
+                                  <span>{row.reviewed ? 'Undo' : 'Approve'}</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {isEditing && editDraft && (
+                          <tr className="bg-slate-50 border-y border-slate-300">
+                            <td colSpan={10} className="p-4">
+                              <div className="space-y-3">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-bold text-slate-900 text-xs">
+                                    Edit Row — {row.sheetName}!R{row.rowNumber} ({row.itemCode})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label="Close row editor"
+                                    onClick={() => {
+                                      setEditingRowKey(null);
+                                      setEditDraft(null);
+                                      setEditError('');
+                                    }}
+                                    className="p-1 rounded hover:bg-slate-200 text-slate-600"
+                                  >
+                                    <X className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                </div>
+                                {editError && <FormAlert type="error" message={editError} />}
+                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                  <div>
+                                    <label htmlFor={`edit-code-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Item Code
+                                    </label>
+                                    <input
+                                      id={`edit-code-${row.rowKey}`}
+                                      type="text"
+                                      maxLength={60}
+                                      value={editDraft.itemCode}
+                                      onChange={(e) => setEditDraft({ ...editDraft, itemCode: e.target.value })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-sec-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Section
+                                    </label>
+                                    <input
+                                      id={`edit-sec-${row.rowKey}`}
+                                      type="text"
+                                      maxLength={200}
+                                      value={editDraft.sectionName}
+                                      onChange={(e) => setEditDraft({ ...editDraft, sectionName: e.target.value })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-2">
+                                    <label htmlFor={`edit-desc-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Description *
+                                    </label>
+                                    <input
+                                      id={`edit-desc-${row.rowKey}`}
+                                      type="text"
+                                      value={editDraft.description}
+                                      onChange={(e) => setEditDraft({ ...editDraft, description: e.target.value })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-unit-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Unit (IS 1200) *
+                                    </label>
+                                    <input
+                                      id={`edit-unit-${row.rowKey}`}
+                                      type="text"
+                                      list="ubiq-is1200-units"
+                                      maxLength={30}
+                                      value={editDraft.unit}
+                                      onChange={(e) => setEditDraft({ ...editDraft, unit: e.target.value })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-mono"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-qty-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Quantity *
+                                    </label>
+                                    <input
+                                      id={`edit-qty-${row.rowKey}`}
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={editDraft.plannedQuantity}
+                                      onChange={(e) => setEditDraft({ ...editDraft, plannedQuantity: e.target.value })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-mono text-right"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-rate-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Unit Rate (₹) *
+                                    </label>
+                                    <input
+                                      id={`edit-rate-${row.rowKey}`}
+                                      type="number"
+                                      step="any"
+                                      min="0"
+                                      value={editDraft.unitRate}
+                                      onChange={(e) => setEditDraft({ ...editDraft, unitRate: e.target.value })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-mono text-right"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label htmlFor={`edit-price-${row.rowKey}`} className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                      Pricing Type
+                                    </label>
+                                    <select
+                                      id={`edit-price-${row.rowKey}`}
+                                      value={editDraft.pricingType}
+                                      onChange={(e) => setEditDraft({ ...editDraft, pricingType: e.target.value as RowEditDraft['pricingType'] })}
+                                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs"
+                                    >
+                                      {PRICING_TYPES.map((pt) => (
+                                        <option key={pt} value={pt}>{pt.replace(/_/g, ' ')}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                                  <div className="flex flex-wrap items-center gap-4">
+                                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                                      <input
+                                        type="checkbox"
+                                        checked={editDraft.isNonBoq}
+                                        onChange={(e) => setEditDraft({ ...editDraft, isNonBoq: e.target.checked })}
+                                      />
+                                      Non-BOQ / Extra Item
+                                    </label>
+                                    <span className="text-xs font-mono text-slate-700">
+                                      Calculated: <strong>₹{draftTotal.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong>
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-2">
+                                    {edited && (
+                                      <button
+                                        type="button"
+                                        disabled={busy}
+                                        onClick={() => resetRowEdit(row.rowKey)}
+                                        className="px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-700 text-xs font-semibold"
+                                      >
+                                        Reset Row
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingRowKey(null);
+                                        setEditDraft(null);
+                                        setEditError('');
+                                      }}
+                                      className="px-3 py-1.5 rounded border border-slate-300 bg-white text-slate-700 text-xs font-semibold"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => saveRowEdit(row.rowKey, false)}
+                                      className="px-3 py-1.5 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-50"
+                                    >
+                                      Save Changes
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => saveRowEdit(row.rowKey, true)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold disabled:opacity-50"
+                                    >
+                                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Save &amp; Approve</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center text-xs">
-            <div className="rounded-lg border p-2.5 bg-white"><div className="text-lg font-bold">{validationSummary.totalRows}</div>Total</div>
-            <div className="rounded-lg border border-emerald-200 p-2.5 bg-emerald-50 text-emerald-900"><div className="text-lg font-bold">{validationSummary.validRows}</div>Valid</div>
-            <div className="rounded-lg border border-amber-200 p-2.5 bg-amber-50 text-amber-900"><div className="text-lg font-bold">{validationSummary.warningRows + validationSummary.reviewRows}</div>Warn / Review</div>
-            <div className="rounded-lg border border-red-200 p-2.5 bg-red-50 text-red-900"><div className="text-lg font-bold">{validationSummary.invalidRows}</div>Invalid</div>
-            <div className="rounded-lg border p-2.5 bg-slate-50"><div className="text-sm font-bold">₹{Number(validationSummary.totalContractPlannedAmount).toLocaleString('en-IN')}</div>Contract Total</div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {(['ALL', 'VALID', 'WARNING', 'REQUIRES_REVIEW', 'INVALID'] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setValFilter(f)}
-                className={`px-3 py-1 rounded-full text-xs font-semibold border ${
-                  valFilter === f ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'
-                }`}
-              >
-                {f.replace('_', ' ')}
-              </button>
-            ))}
-          </div>
-
-          <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-96">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 sticky top-0 border-b border-slate-200">
-                <tr>
-                  <th className="px-2.5 py-2">Skip</th>
-                  <th className="px-2.5 py-2">Source</th>
-                  <th className="px-2.5 py-2">Code</th>
-                  <th className="px-2.5 py-2">Description</th>
-                  <th className="px-2.5 py-2">Unit</th>
-                  <th className="px-2.5 py-2 text-right">Qty</th>
-                  <th className="px-2.5 py-2 text-right">Rate</th>
-                  <th className="px-2.5 py-2 text-right">Supplied / Calc</th>
-                  <th className="px-2.5 py-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredRows.map((row) => (
-                  <tr key={row.rowKey} className={row.excluded ? 'opacity-40 bg-slate-50' : row.validationStatus === 'INVALID' ? 'bg-red-50/70' : ''}>
-                    <td className="px-2.5 py-2">
-                      <input
-                        type="checkbox"
-                        aria-label={`Exclude row ${row.itemCode}`}
-                        checked={row.excluded}
-                        onChange={(e) => {
-                          const next = new Map(rowExclusions);
-                          next.set(row.rowKey, e.target.checked);
-                          setRowExclusions(next);
-                          syncConfigure(7, next);
-                        }}
-                      />
-                    </td>
-                    <td className="px-2.5 py-2 font-mono">{row.sheetName}!R{row.rowNumber}</td>
-                    <td className="px-2.5 py-2 font-mono font-semibold">
-                      {row.itemCode}
-                      {row.isNonBoq && <div className="text-[10px] text-blue-800">NON-BOQ</div>}
-                    </td>
-                    <td className="px-2.5 py-2 max-w-xs">
-                      <div className="truncate font-medium">{row.description}</div>
-                      {row.issues.slice(0, 2).map((iss, ii) => (
-                        <div key={ii} className="text-[11px] text-amber-900">{iss.message}</div>
-                      ))}
-                    </td>
-                    <td className="px-2.5 py-2 font-mono">{row.unit}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">{row.plannedQuantity}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">₹{row.unitRate}</td>
-                    <td className="px-2.5 py-2 text-right font-mono">
-                      ₹{row.plannedAmount.toLocaleString('en-IN')}
-                      {row.suppliedAmount !== null && row.suppliedAmount !== row.calculatedAmount && (
-                        <div className="text-[10px] text-amber-800">Sheet: ₹{row.suppliedAmount.toLocaleString('en-IN')}</div>
-                      )}
-                    </td>
-                    <td className="px-2.5 py-2">
-                      <StatusBadge
-                        label={row.validationStatus}
-                        tone={
-                          row.validationStatus === 'VALID'
-                            ? 'emerald'
-                            : row.validationStatus === 'INVALID'
-                              ? 'red'
-                              : 'amber'
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Step 8: Version Diff & Explicit Confirmation */}
       {step === 8 && (
