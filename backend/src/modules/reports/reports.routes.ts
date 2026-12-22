@@ -51,10 +51,24 @@ async function buildProjectSummary(projectId: string) {
   ]);
 
   const plannedTotal = boqItems.reduce((s, i) => s + Number(i.plannedAmount), 0);
-  const executedBasic = boqItems.reduce(
-    (s, i) => s + i.raBillItems.reduce((sb, bi) => sb + Number(bi.amtThisBill), 0),
-    0
-  );
+  // Sum non-rejected billed work across active-version lineages (avoids resetting executedBasic after BOQ v2 revision)
+  const lineageIds = Array.from(new Set(boqItems.map((i) => i.lineageId).filter(Boolean)));
+  const lineageBillRows = lineageIds.length > 0
+    ? await prisma.raBillItem.findMany({
+        where: {
+          projectId,
+          boqItem: { lineageId: { in: lineageIds } },
+          raBill: { stage: { not: RaBillStage.REJECTED } },
+        },
+        select: { amtThisBill: true },
+      })
+    : [];
+  const executedBasic = lineageBillRows.length > 0
+    ? lineageBillRows.reduce((s, bi) => s + Number(bi.amtThisBill), 0)
+    : boqItems.reduce(
+        (s, i) => s + i.raBillItems.reduce((sb, bi) => sb + Number(bi.amtThisBill), 0),
+        0
+      );
   const completionPct = plannedTotal > 0 ? r2((executedBasic / plannedTotal) * 100) : 0;
 
   const billedGross = raBills.reduce((s, b) => s + Number(b.grossAmount), 0);

@@ -11,6 +11,9 @@ frontend/node_modules/
 # Build & Coverage
 backend/dist/
 frontend/dist/
+.vercel/
+frontend/.vercel/
+backend/.vercel/
 *.tsbuildinfo
 coverage/
 playwright-report/

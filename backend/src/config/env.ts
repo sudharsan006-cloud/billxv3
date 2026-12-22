@@ -26,6 +26,16 @@ const envSchema = z.object({
     : z.string().min(16).default('dev_only_refresh_secret_change_me_32'),
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:3000'),
   UPLOAD_DIR: z.string().default('./uploads'),
+  LLM_FALLBACK_ORDER: z.string().default('gemini,groq,openrouter'),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(20000).default(6000),
+  GEMINI_API_KEY: z.string().optional().default(''),
+  GEMINI_MODEL: z.string().default('gemini-flash-lite-latest'),
+  GROQ_API_KEY: z.string().optional().default(''),
+  GROQ_MODEL: z.string().default('openai/gpt-oss-20b'),
+  OPENROUTER_API_KEY: z.string().optional().default(''),
+  OPENROUTER_MODEL: z.string().default('openrouter/free'),
+  OPENROUTER_SITE_URL: z.string().default('http://localhost:5173'),
+  OPENROUTER_APP_NAME: z.string().default('BillX V3'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -39,4 +49,9 @@ export const env = {
   corsOriginList: parsed.data.CORS_ORIGINS.split(',')
     .map((o) => o.trim())
     .filter(Boolean),
+  llmFallbackOrder: parsed.data.LLM_FALLBACK_ORDER.split(',')
+    .map((p) => p.trim().toLowerCase())
+    .filter((p): p is 'gemini' | 'groq' | 'openrouter' =>
+      p === 'gemini' || p === 'groq' || p === 'openrouter'
+    ),
 };

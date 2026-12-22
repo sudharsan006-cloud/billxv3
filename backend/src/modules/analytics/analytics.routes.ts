@@ -367,7 +367,10 @@ router.get(
         select: { id: true, plannedAmount: true, unitRate: true, raBillItems: { select: { amtThisBill: true, raBill: { select: { stage: true } } } } },
       }),
       prisma.boqSchedule.findMany({
-        where: { projectId },
+        where: {
+          projectId,
+          boqItem: { version: { isActive: true } },
+        },
         orderBy: { periodStart: 'asc' },
       }),
       prisma.raBill.findMany({

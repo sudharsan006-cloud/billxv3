@@ -20,6 +20,7 @@ import expenseRoutes from './modules/expenses/expenses.routes';
 import analyticsRoutes from './modules/analytics/analytics.routes';
 import reportRoutes from './modules/reports/reports.routes';
 import syncRoutes from './modules/sync/sync.routes';
+import assistantRoutes from './modules/assistant/assistant.routes';
 
 export function createApp() {
   const app = express();
@@ -56,6 +57,7 @@ export function createApp() {
   app.use('/api/analytics', analyticsRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/sync', syncRoutes);
+  app.use('/api/assistant', assistantRoutes);
 
   app.use((req, res) => {
     res.status(404).json({
@@ -76,7 +78,14 @@ export function createApp() {
     }
     if (
       err.message.includes('Unsupported attachment') ||
-      err.message.includes('Invalid file extension')
+      err.message.includes('Invalid file extension') ||
+      err.message.includes('Unsupported workbook format') ||
+      err.message.includes('Macro-enabled') ||
+      err.message.includes('Invalid .xlsx') ||
+      err.message.includes('Invalid .xls') ||
+      err.message.includes('Invalid .csv') ||
+      err.message.includes('Malformed workbook') ||
+      err.message.includes('Uploaded workbook')
     ) {
       res.status(400).json({ success: false, error: err.message });
       return;

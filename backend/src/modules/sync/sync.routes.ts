@@ -41,11 +41,26 @@ router.get(
   requireProjectScope('projectId'),
   async (req, res) => {
     const projectId = req.params.projectId;
-    const [project, boqItems, materials, equipment, workerRoles] = await Promise.all([
+    const [project, activeVersion, boqItems, materials, equipment, workerRoles] = await Promise.all([
       prisma.project.findUnique({ where: { id: projectId } }),
+      prisma.boqVersion.findFirst({
+        where: { projectId, isActive: true },
+        orderBy: { versionNumber: 'desc' },
+        select: { id: true, versionNumber: true, label: true, status: true, isBaseline: true },
+      }),
       prisma.boqItem.findMany({
         where: { projectId, version: { isActive: true } },
-        select: { id: true, itemCode: true, description: true, unit: true, unitRate: true },
+        select: {
+          id: true,
+          versionId: true,
+          lineageId: true,
+          itemCode: true,
+          externalItemCode: true,
+          description: true,
+          unit: true,
+          unitRate: true,
+          pricingType: true,
+        },
         orderBy: { itemNo: 'asc' },
       }),
       prisma.material.findMany({
@@ -79,6 +94,7 @@ router.get(
       syncedAt: new Date().toISOString(),
       data: {
         project,
+        activeBoqVersion: activeVersion,
         boqItems,
         materials,
         equipment,

@@ -69,7 +69,17 @@
     "mapColumns": "Map Excel Columns",
     "parseMapped": "Parse With Mapping",
     "baselineLocked": "Baseline Locked",
-    "lockBaseline": "Lock as Contract Baseline"
+    "lockBaseline": "Lock as Contract Baseline",
+    "universalTab": "Smart Import (Any Workbook)",
+    "stepUpload": "Upload",
+    "stepScan": "Scan",
+    "stepClassify": "Classify",
+    "stepMap": "Map Fields",
+    "stepCustom": "Custom Fields",
+    "stepLinks": "Relationships",
+    "stepValidate": "Validate",
+    "stepConfirm": "Confirm",
+    "stepDone": "Results"
   },
   "dsr": {
     "title": "Daily Site Report",
@@ -196,5 +206,31 @@
   "analytics": {
     "title": "4M Construction Analytics & EVM",
     "projectScopeLabel": "Project-Filtered Metrics (This Project)"
+  },
+  "assistant": {
+    "button": "Assistant",
+    "openLabel": "Open BillX Assistant",
+    "closeLabel": "Close BillX Assistant",
+    "title": "BillX Read-Only Assistant",
+    "modeAi": "AI Intent Router",
+    "modeDirect": "Direct DB Mode",
+    "readOnlyBadge": "Read-Only · RBAC Scoped",
+    "contextLabel": "Project",
+    "allAccessible": "All Accessible Projects",
+    "welcomeTitle": "Ask for exact project data (English or Tamil)",
+    "welcomeBody": "Questions are routed safely to read-only database queries. Live figures never leave your server for free-tier AI.",
+    "suggestedTitle": "Try asking",
+    "promptProjects": "List my projects",
+    "promptBoq": "Show active BOQ items",
+    "promptRaPending": "Show unpaid RA bills",
+    "promptInventory": "Show inventory stock discrepancies",
+    "promptFleet": "Check fleet status & service alerts",
+    "promptEvm": "Show EVM, SPI and CPI",
+    "sourceLabel": "Source",
+    "openView": "Open Page",
+    "thinking": "Fetching live data from database...",
+    "inputPlaceholder": "Ask about BOQ, RA bills, stock, fleet, EVM...",
+    "sendLabel": "Send question",
+    "errorFallback": "Could not fetch answer right now. Please try again."
   }
 }

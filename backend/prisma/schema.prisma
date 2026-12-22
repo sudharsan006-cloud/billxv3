@@ -272,6 +272,7 @@ model User {
   approvedReports   DailySiteReport[] @relation("ReportApprover")
   raApprovals         RaBillApproval[]
   boqVersions         BoqVersion[]
+  boqImportBatches    BoqImportBatch[]
   uploadedAttachments MediaAttachment[]          @relation("AttachmentUploader")
   measurementEvidence MeasurementPhotoEvidence[] @relation("EvidenceAttacher")
 
@@ -360,6 +361,9 @@ model Project {
   boqItems         BoqItem[]
   boqAllocations   BoqAllocation[]
   boqSchedules     BoqSchedule[]
+  boqImportBatches BoqImportBatch[]
+  boqCustomFields  BoqCustomFieldDef[]
+  boqMappingProfiles BoqMappingProfile[]
   siteReports      DailySiteReport[]
   workEntries      DailyWorkEntry[]
   attachments      MediaAttachment[]
@@ -441,7 +445,10 @@ model ProjectContract {
   organization     Organization     @relation(fields: [organizationId], references: [id])
   parentContract   ProjectContract? @relation("ContractHierarchy", fields: [parentContractId], references: [id])
   subContracts     ProjectContract[] @relation("ContractHierarchy")
+  boqVersions      BoqVersion[]
   boqItems         BoqItem[]
+  boqImportBatches BoqImportBatch[]
+  boqCustomFields  BoqCustomFieldDef[]
   raBills          RaBill[]
 
   @@index([projectId, organizationId])
@@ -501,24 +508,83 @@ model StandardWorkCatalog {
   @@index([projectType, sectionName])
 }
 
-model BoqVersion {
-  id             String       @id @default(uuid())
-  projectId      String
-  versionNumber  Int
-  label          String       @db.VarChar(100)
-  isBaseline     Boolean      @default(false)
-  isActive       Boolean      @default(true)
-  sourceFileName String?      @db.VarChar(300)
-  createdById    String?
-  createdAt      DateTime     @default(now())
+enum BoqVersionStatus {
+  DRAFT
+  ACTIVE
+  BASELINE_LOCKED
+  SUPERSEDED
+}
 
-  project        Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  createdBy      User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
-  sections       BoqSection[]
-  items          BoqItem[]
-  raBills        RaBill[]
+enum BoqPricingType {
+  UNIT_RATE
+  LUMP_SUM
+  PERCENTAGE
+  PROVISIONAL_SUM
+  DAYWORK
+}
+
+enum BoqImportStatus {
+  SCANNED
+  MAPPED
+  VALIDATED
+  COMMITTED
+  FAILED
+  EXPIRED
+}
+
+enum CustomFieldDataType {
+  TEXT
+  INTEGER
+  NUMBER
+  DATE
+  BOOLEAN
+}
+
+enum CustomFieldCategory {
+  CLASSIFICATION
+  LOCATION
+  SPECIFICATION
+  DATE
+  QUANTITY
+  NUMERIC
+  REFERENCE
+  TEXT
+}
+
+enum CustomFieldAnalyticsMode {
+  NONE
+  FILTER
+  GROUP_BY
+  SUM_SAME_UNIT
+}
+
+model BoqVersion {
+  id                  String           @id @default(uuid())
+  projectId           String
+  contractId          String?
+  versionNumber       Int
+  label               String           @db.VarChar(100)
+  status              BoqVersionStatus @default(DRAFT)
+  isBaseline          Boolean          @default(false)
+  isActive            Boolean          @default(true)
+  sourceFileName      String?          @db.VarChar(300)
+  importBatchId       String?
+  supersedesVersionId String?
+  createdById         String?
+  createdAt           DateTime         @default(now())
+
+  project             Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  contract            ProjectContract? @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  importBatch         BoqImportBatch?  @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+  supersedesVersion   BoqVersion?      @relation("BoqVersionLineage", fields: [supersedesVersionId], references: [id], onDelete: SetNull)
+  supersededBy        BoqVersion[]     @relation("BoqVersionLineage")
+  createdBy           User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  sections            BoqSection[]
+  items               BoqItem[]
+  raBills             RaBill[]
 
   @@unique([projectId, versionNumber])
+  @@index([projectId, contractId])
 }
 
 model BoqSection {
@@ -543,15 +609,23 @@ model BoqItem {
   versionId        String
   sectionId        String?
   contractId       String?
+  lineageId        String               @default(uuid())
   itemNo           Int?
   itemCode         String               @db.VarChar(60)
+  externalItemCode String?              @db.VarChar(60)
   dsrCode          String?              @db.VarChar(40)
   description      String
   unit             String               @db.VarChar(30)
   plannedQuantity  Decimal              @default(0) @db.Decimal(15, 4)
   unitRate         Decimal              @default(0) @db.Decimal(15, 2)
+  suppliedAmount   Decimal?             @db.Decimal(18, 2)
   plannedAmount    Decimal              @default(0) @db.Decimal(18, 2)
+  pricingType      BoqPricingType       @default(UNIT_RATE)
   isNonBoq         Boolean              @default(false)
+  sourceSheet      String?              @db.VarChar(120)
+  sourceTableId    String?              @db.VarChar(60)
+  sourceRow        Int?
+  customAttributes Json?
   plannedStartDate DateTime?            @db.Date
   plannedEndDate   DateTime?            @db.Date
   createdAt        DateTime             @default(now())
@@ -576,6 +650,70 @@ model BoqItem {
 
   @@unique([versionId, itemCode])
   @@index([projectId, itemCode])
+  @@index([projectId, lineageId])
+}
+
+model BoqImportBatch {
+  id              String          @id @default(uuid())
+  projectId       String
+  contractId      String?
+  targetVersionId String?
+  fileName        String          @db.VarChar(300)
+  fileFormat      String          @db.VarChar(16)
+  fileSizeBytes   Int
+  fileHashSha256  String          @db.VarChar(64)
+  idempotencyKey  String?         @unique @db.VarChar(120)
+  status          BoqImportStatus @default(SCANNED)
+  scanSummary     Json
+  mappingConfig   Json?
+  importReport    Json?
+  createdById     String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  expiresAt       DateTime
+
+  project         Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  contract        ProjectContract? @relation(fields: [contractId], references: [id], onDelete: SetNull)
+  createdBy       User?            @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  versions        BoqVersion[]
+
+  @@index([projectId, createdAt])
+  @@index([projectId, fileHashSha256])
+}
+
+model BoqCustomFieldDef {
+  id               String                   @id @default(uuid())
+  projectId        String
+  contractId       String?
+  fieldKey         String                   @db.VarChar(80)
+  displayName      String                   @db.VarChar(150)
+  sourceColumn     String?                  @db.VarChar(150)
+  dataType         CustomFieldDataType      @default(TEXT)
+  category         CustomFieldCategory      @default(TEXT)
+  allowedAnalytics CustomFieldAnalyticsMode @default(NONE)
+  validationRules  Json?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  project          Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  contract         ProjectContract?         @relation(fields: [contractId], references: [id], onDelete: SetNull)
+
+  @@unique([projectId, fieldKey])
+}
+
+model BoqMappingProfile {
+  id                String   @id @default(uuid())
+  projectId         String
+  name              String   @db.VarChar(150)
+  headerFingerprint String   @db.VarChar(64)
+  mappingConfig     Json
+  createdById       String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  project           Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, headerFingerprint])
 }
 
 model BoqAllocation {

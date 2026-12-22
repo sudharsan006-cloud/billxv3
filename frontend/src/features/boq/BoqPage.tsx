@@ -17,6 +17,7 @@ import {
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
+import { UniversalBoqWizard } from './UniversalBoqWizard';
 
 interface BoqItemRow {
   id: string;
@@ -115,6 +116,7 @@ interface BoqProjectInfo {
   projectType?: string;
   plannedBudget?: number | string | null;
   contractValue?: number | string | null;
+  contracts?: Array<{ id: string; contractType: string; contractNumber?: string | null }>;
 }
 
 export function BoqPage() {
@@ -141,7 +143,7 @@ export function BoqPage() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
 
-  const [editorTab, setEditorTab] = useState<'excel' | 'manual'>('excel');
+  const [editorTab, setEditorTab] = useState<'excel' | 'universal' | 'manual'>('excel');
   const [manualLabel, setManualLabel] = useState('Manual Baseline BOQ');
   const [manualSections, setManualSections] = useState<ManualBoqSection[]>([]);
   const [columnInspection, setColumnInspection] = useState<ColumnInspectionState | null>(null);
@@ -571,6 +573,16 @@ export function BoqPage() {
               </button>
               <button
                 type="button"
+                onClick={() => setEditorTab('universal')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold ${
+                  editorTab === 'universal' ? 'bg-amber-600 text-white' : 'bg-white border border-slate-300 text-slate-800'
+                }`}
+              >
+                <Columns3 className="w-4 h-4" aria-hidden="true" />
+                <span>{t('boq.universalTab')}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   if (manualSections.length === 0) {
                     loadDefaultSections();
@@ -667,6 +679,21 @@ export function BoqPage() {
                 </div>
               </div>
             </div>
+          )}
+
+          {editorTab === 'universal' && projectId && (
+            <UniversalBoqWizard
+              key={projectId}
+              projectId={projectId}
+              projectName={projectInfo?.name || projectId}
+              contracts={projectInfo?.contracts || []}
+              hasBaseline={versions.some((v) => v.isBaseline)}
+              existingVersionCount={versions.length}
+              onCommitted={(verId) => {
+                setSuccess('Universal BOQ workbook committed successfully.');
+                loadBoq(verId);
+              }}
+            />
           )}
 
           {editorTab === 'manual' && (

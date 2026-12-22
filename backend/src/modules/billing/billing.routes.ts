@@ -253,19 +253,21 @@ router.post(
     });
     const boqMap = new Map(boqItemsDb.map((b) => [b.id, b]));
 
-    // Pull cumulative prior quantities per BOQ item (excluding rejected bills)
+    // Pull cumulative prior quantities across BOQ versions using stable lineageId (excluding rejected bills)
+    const lineageIds = Array.from(new Set(boqItemsDb.map((b) => b.lineageId).filter(Boolean)));
     const priorItems = await prisma.raBillItem.findMany({
       where: {
         projectId,
-        boqItemId: { in: body.items.map((i) => i.boqItemId) },
+        boqItem: { lineageId: { in: lineageIds } },
         raBill: { stage: { not: RaBillStage.REJECTED } },
       },
-      select: { boqItemId: true, qtyThisBill: true },
+      select: { boqItemId: true, qtyThisBill: true, boqItem: { select: { lineageId: true } } },
     });
 
-    const prevMap = new Map<string, number>();
+    const prevMapByLineage = new Map<string, number>();
     for (const p of priorItems) {
-      prevMap.set(p.boqItemId, (prevMap.get(p.boqItemId) ?? 0) + Number(p.qtyThisBill));
+      const lid = p.boqItem.lineageId;
+      prevMapByLineage.set(lid, (prevMapByLineage.get(lid) ?? 0) + Number(p.qtyThisBill));
     }
 
     const missingBoq = body.items.find((input) => !boqMap.has(input.boqItemId));
@@ -282,7 +284,7 @@ router.post(
       return {
         boqItemId: boq.id,
         plannedQuantity: Number(boq.plannedQuantity),
-        qtyUptoPrev: prevMap.get(boq.id) ?? 0,
+        qtyUptoPrev: prevMapByLineage.get(boq.lineageId) ?? 0,
         qtyThisBill: input.qtyThisBill,
         unitRate: input.unitRate ?? Number(boq.unitRate),
         isNonBoq: boq.isNonBoq,

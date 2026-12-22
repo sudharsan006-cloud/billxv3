@@ -28,6 +28,7 @@ import {
   resolveConflictMutation,
 } from '../offline/syncService';
 import { OfflineMutationRecord } from '../offline/db';
+import { AssistantDrawer } from '../features/assistant/AssistantDrawer';
 
 interface WorkspaceProjectSummary {
   id: string;
@@ -442,6 +443,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </NavLink>
         ))}
       </nav>
+
+      <AssistantDrawer
+        activeProjectId={effectiveProjectId || null}
+        activeProjectCode={selectedProject?.code || null}
+      />
     </div>
   );
 }

@@ -93,17 +93,32 @@ function suggestColumnMappingFromHeaders(rawHeaders: string[]): Partial<BoqColum
 
   return {
     itemNoCol: findFirst((h) => ['item no', 'sl no', 's.no', 'sr no', 'sl.no'].includes(h)),
-    itemCodeCol: findFirst((h) => h.includes('code') || h.includes('dsr')),
+    itemCodeCol: findFirst((h) =>
+      (h.includes('code') || h.includes('boq ref') || h.includes('ref code') || h.includes('dsr')) &&
+      !h.includes('drawing') &&
+      !h.includes('dwg')
+    ),
     descriptionCol: findFirst(
       (h) => h.includes('description') || h.includes('particular') || h.includes('work item') || h.includes('scope')
     ),
-    unitCol: findFirst((h) => h === 'unit' || h === 'uom' || h.includes('unit')),
+    unitCol: findFirst((h) => h === 'unit' || h === 'uom' || (h.includes('unit') && !h.includes('rate') && !h.includes('price') && !h.includes('cost'))),
     quantityCol: findFirst(
-      (h) => h === 'quantity' || h === 'qty' || (h.includes('plan') && h.includes('qty')) || h.includes('qty')
+      (h) =>
+        (h === 'quantity' || h === 'qty' || (h.includes('plan') && h.includes('qty')) || h.includes('qty')) &&
+        !h.includes('prev') &&
+        !h.includes('upto') &&
+        !h.includes('this bill') &&
+        !h.includes('balance')
     ),
-    rateCol: findFirst((h) => h === 'rate' || h === 'unit rate' || h.includes('rate') || h.includes('price')),
-    amountCol: findFirst((h) => h === 'amount' || h.includes('amount') || h.includes('total')),
-    sectionCol: findFirst((h) => h.includes('section') || h.includes('category') || h.includes('head')),
+    rateCol: findFirst((h) => h === 'rate' || h === 'unit rate' || h.includes('rate') || h.includes('price') || h.includes('tariff')),
+    amountCol: findFirst(
+      (h) =>
+        (h === 'amount' || h.includes('amount') || h.includes('total') || h === 'cost' || h.includes('line total')) &&
+        !h.includes('prev') &&
+        !h.includes('this bill') &&
+        !h.includes('upto')
+    ),
+    sectionCol: findFirst((h) => h.includes('section') || h.includes('category') || h.includes('head') || h.includes('scope group')),
   };
 }
 
