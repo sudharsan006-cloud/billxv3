@@ -645,11 +645,11 @@ export function BoqPage() {
                     className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border-2 border-dashed border-amber-500 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold text-sm cursor-pointer"
                   >
                     <Upload className="w-4 h-4" aria-hidden="true" />
-                    <span>{uploading ? t('app.loading') : 'Auto-Parse (.xlsx)'}</span>
+                    <span>{uploading ? t('app.loading') : 'Auto-Parse (.xlsx / .xls)'}</span>
                     <input
                       id="boq-upload"
                       type="file"
-                      accept=".xlsx"
+                      accept=".xlsx,.xls"
                       className="sr-only"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -667,7 +667,7 @@ export function BoqPage() {
                     <input
                       id="boq-upload-map"
                       type="file"
-                      accept=".xlsx"
+                      accept=".xlsx,.xls"
                       className="sr-only"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
