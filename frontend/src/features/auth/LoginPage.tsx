@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { HardHat, Languages, LogIn } from 'lucide-react';
-import { api } from '../../api/client';
+import { api, API_BASE_URL } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert } from '../../components/StatusBadge';
 
@@ -33,10 +33,17 @@ export function LoginPage() {
         navigate('/projects');
       }
     } catch (err: unknown) {
-      const axErr = err as { response?: { data?: { error?: string } } };
+      const axErr = err as { code?: string; response?: { data?: { error?: string } } };
+      const isLocal =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
       const msg = axErr?.response
         ? axErr.response.data?.error || 'Login failed. Check credentials.'
-        : 'Cannot reach backend API (http://localhost:5000). Ensure the backend server and database are running.';
+        : axErr?.code === 'ECONNABORTED'
+          ? 'Request timed out while reaching the server. Please try again in a few seconds.'
+          : isLocal
+            ? `Cannot reach backend API (${API_BASE_URL}). Ensure the backend server and database are running.`
+            : `Cannot reach the BillX API (${API_BASE_URL}). Check your internet connection or refresh the page and try again.`;
       setError(msg);
     } finally {
       setLoading(false);
