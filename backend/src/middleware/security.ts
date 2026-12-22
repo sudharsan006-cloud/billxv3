@@ -15,22 +15,36 @@ export const helmetMiddleware = helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
 });
 
-export const corsMiddleware = cors({
-  origin(origin, callback) {
-    // Allow non-browser / same-origin requests (e.g. curl, tests, server health)
-    if (!origin) {
-      callback(null, true);
-      return;
+export function isAllowedCorsOrigin(origin: string | undefined, requestHost: string | undefined): boolean {
+  // Allow non-browser / same-origin requests without Origin header (curl, health checks, tests)
+  if (!origin) return true;
+  if (env.corsOriginList.includes(origin)) return true;
+  if (requestHost) {
+    try {
+      const originUrl = new URL(origin);
+      if (originUrl.host.toLowerCase() === requestHost.toLowerCase()) {
+        return true;
+      }
+    } catch {
+      return false;
     }
-    if (env.corsOriginList.includes(origin)) {
-      callback(null, true);
-      return;
-    }
-    callback(new Error(`Origin ${origin} not allowed by CORS`));
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Requested-With'],
+  }
+  return false;
+}
+
+export const corsMiddleware = cors((req, callback) => {
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.headers.host;
+  if (isAllowedCorsOrigin(origin, host)) {
+    callback(null, {
+      origin: true,
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Requested-With'],
+    });
+    return;
+  }
+  callback(new Error(`Origin ${origin} not allowed by CORS`));
 });
 
 export const authRateLimiter = rateLimit({

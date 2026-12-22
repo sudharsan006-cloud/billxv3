@@ -5,6 +5,9 @@ import multer from 'multer';
 import { Prisma } from '@prisma/client';
 import { apiRateLimiter, corsMiddleware, helmetMiddleware } from './middleware/security';
 import { HttpError, isConcurrencyConflictError } from './config/dbLocks';
+import { prisma } from './config/prisma';
+import { env } from './config/env';
+import { getStorageMode } from './config/storage';
 import authRoutes from './modules/auth/auth.routes';
 import auditRoutes from './modules/audit/audit.routes';
 import projectRoutes from './modules/projects/projects.routes';
@@ -40,6 +43,31 @@ export function createApp() {
       version: '3.0.0',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/health/ready', async (_req, res) => {
+    let dbOk = false;
+    try {
+      await prisma.$queryRawUnsafe('SELECT 1');
+      dbOk = true;
+    } catch (err) {
+      console.error('[BillX API] Readiness DB check failed:', (err as Error).message);
+    }
+    const payload = {
+      success: dbOk,
+      service: 'BillX V3 API',
+      version: '3.0.0',
+      db: dbOk ? 'ok' : 'error',
+      dbPooled: Boolean(process.env.DATABASE_URL_POOLED),
+      storageMode: getStorageMode(),
+      aiProviders: {
+        gemini: Boolean(env.GEMINI_API_KEY),
+        groq: Boolean(env.GROQ_API_KEY),
+        openrouter: Boolean(env.OPENROUTER_API_KEY),
+      },
+      timestamp: new Date().toISOString(),
+    };
+    res.status(dbOk ? 200 : 503).json(payload);
   });
 
   app.use('/api/auth', authRoutes);

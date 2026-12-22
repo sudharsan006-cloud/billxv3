@@ -650,9 +650,12 @@ export function SiteReportsPage() {
         updateQueuedPhoto(photo.localId, { uploadStatus: 'uploaded', uploadProgress: 100 });
       } catch (err: unknown) {
         failedCount++;
+        const status = (err as { response?: { status?: number } })?.response?.status;
         const msg =
-          (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-          'Photo upload failed';
+          status === 413
+            ? 'File exceeds the 4.5 MB request limit. Enable photo compression or upload a smaller file.'
+            : (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+              'Photo upload failed';
         updateQueuedPhoto(photo.localId, { uploadStatus: 'error', errorMessage: msg });
       }
     }

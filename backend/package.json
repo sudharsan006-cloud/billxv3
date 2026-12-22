@@ -3,10 +3,13 @@
   "version": "3.0.0",
   "description": "BillX V3 Construction Project Management & Billing API",
   "main": "dist/server.js",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "predev": "node scripts/ensure-prisma.mjs",
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
+    "build": "prisma generate && tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
@@ -21,6 +24,7 @@
   },
   "dependencies": {
     "@prisma/client": "^6.6.0",
+    "@vercel/blob": "^3.0.1",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",

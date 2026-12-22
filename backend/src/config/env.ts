@@ -18,6 +18,7 @@ const envSchema = z.object({
   DATABASE_URL: z
     .string()
     .default('postgresql://billx:billx_dev_password@localhost:5432/billx_v3?schema=public'),
+  DATABASE_URL_POOLED: z.string().optional().default(''),
   JWT_SECRET: isProd
     ? z.string().min(32, 'JWT_SECRET must be at least 32 characters in production')
     : z.string().min(16).default('dev_only_jwt_secret_change_me_32chars'),
@@ -25,6 +26,8 @@ const envSchema = z.object({
     ? z.string().min(32, 'JWT_REFRESH_SECRET must be at least 32 characters in production')
     : z.string().min(16).default('dev_only_refresh_secret_change_me_32'),
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:3000'),
+  COOKIE_SAME_SITE: z.enum(['lax', 'none', 'strict']).default('lax'),
+  STORAGE_DRIVER: z.enum(['auto', 'local', 'blob']).default('auto'),
   UPLOAD_DIR: z.string().default('./uploads'),
   LLM_FALLBACK_ORDER: z.string().default('gemini,groq,openrouter'),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(20000).default(6000),

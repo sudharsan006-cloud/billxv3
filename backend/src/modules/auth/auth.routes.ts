@@ -64,6 +64,17 @@ function signAccessToken(user: { id: string; role: UserRole; organizationId: str
   });
 }
 
+function getAuthCookieOptions(httpOnly: boolean, expires?: Date) {
+  const sameSite = env.COOKIE_SAME_SITE;
+  return {
+    httpOnly,
+    sameSite,
+    secure: env.NODE_ENV === 'production' || sameSite === 'none',
+    path: '/api/auth',
+    ...(expires ? { expires } : {}),
+  };
+}
+
 async function getEffectivePermissions(role: UserRole): Promise<string[]> {
   const results: string[] = [];
   for (const perm of ALL_PERMISSIONS) {
@@ -140,20 +151,8 @@ router.post('/login', authRateLimiter, validate({ body: loginSchema }), async (r
 
   const permissions = await getEffectivePermissions(user.role);
 
-  res.cookie('billx_refresh', rawRefresh, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
-    expires: expiresAt,
-    path: '/api/auth',
-  });
-  res.cookie('billx_csrf', csrfToken, {
-    httpOnly: false,
-    sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
-    expires: expiresAt,
-    path: '/api/auth',
-  });
+  res.cookie('billx_refresh', rawRefresh, getAuthCookieOptions(true, expiresAt));
+  res.cookie('billx_csrf', csrfToken, getAuthCookieOptions(false, expiresAt));
 
   res.json({
     success: true,
@@ -213,13 +212,7 @@ router.post('/refresh', authRateLimiter, verifyCsrfDoubleSubmit, async (req, res
   ]);
 
   const accessToken = signAccessToken(tokenRecord.user);
-  res.cookie('billx_refresh', newRawRefresh, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: env.NODE_ENV === 'production',
-    expires: expiresAt,
-    path: '/api/auth',
-  });
+  res.cookie('billx_refresh', newRawRefresh, getAuthCookieOptions(true, expiresAt));
 
   res.json({ success: true, accessToken });
 });
@@ -233,8 +226,8 @@ router.post('/logout', verifyCsrfDoubleSubmit, async (req, res) => {
       data: { revokedAt: new Date() },
     });
   }
-  res.clearCookie('billx_refresh', { path: '/api/auth' });
-  res.clearCookie('billx_csrf', { path: '/api/auth' });
+  res.clearCookie('billx_refresh', getAuthCookieOptions(true));
+  res.clearCookie('billx_csrf', getAuthCookieOptions(false));
   res.json({ success: true });
 });
 

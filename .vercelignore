@@ -1,0 +1,22 @@
+# Local environment secrets (never upload to Vercel build sandbox)
+.env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.local
+frontend/.env
+frontend/.env.local
+
+# Local database, uploads, caches, and build artifacts
+backend/.local-pgdata/
+backend/uploads/
+backend/dist/
+frontend/dist/
+**/node_modules/
+.git/
+*.log
+*.tmp
+*.tsbuildinfo
+coverage/
+playwright-report/
+test-results/

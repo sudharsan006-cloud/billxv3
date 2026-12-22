@@ -1,13 +1,12 @@
 import { Router } from 'express';
 import multer from 'multer';
 import path from 'path';
-import fs from 'fs';
 import crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { AttachmentType, PhotoCategory, Prisma, ReportStatus } from '@prisma/client';
 import { prisma } from '../../config/prisma';
-import { env } from '../../config/env';
+import { deleteObject, getObjectStream, putObject } from '../../config/storage';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, requireProjectScope } from '../../middleware/rbac';
 import {
@@ -29,14 +28,6 @@ export const PREDEFINED_SITE_PHRASES = [
   { id: 'equipment_issue', en: 'Machinery breakdown / maintenance needed', ta: 'இயந்திரம் பழுது / பராமரிப்பு தேவை' },
   { id: 'quality_ok', en: 'Quality check and slump/cube test passed', ta: 'தர சோதனை வெற்றிகரமாக முடிந்தது' },
 ];
-
-const attachmentDir = path.resolve(env.UPLOAD_DIR, 'site-reports');
-const thumbnailDir = path.resolve(attachmentDir, 'thumbnails');
-for (const dir of [attachmentDir, thumbnailDir]) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
 
 const PHOTO_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
@@ -77,16 +68,7 @@ function getSafeExt(fileName: string, baseMime: string): string {
 }
 
 const mediaUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, file, cb) => {
-      cb(null, file.fieldname === 'thumbnail' ? thumbnailDir : attachmentDir);
-    },
-    filename: (_req, file, cb) => {
-      const baseMime = normalizeMime(file.mimetype || '');
-      const ext = getSafeExt(file.originalname || '', baseMime);
-      cb(null, `${uuidv4()}${ext}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, cb) => {
     const baseMime = normalizeMime(file.mimetype || '');
@@ -103,23 +85,8 @@ const mediaUpload = multer({
   },
 });
 
-function computeSha256(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('end', () => resolve(hash.digest('hex')));
-    stream.on('error', reject);
-  });
-}
-
-function unlinkSafe(filePath: string | null | undefined) {
-  if (!filePath) return;
-  try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch {
-    // Non-fatal cleanup guard
-  }
+function computeBufferSha256(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
 function isValidIsoDateString(val: string): boolean {
@@ -599,18 +566,18 @@ router.post(
     const thumbFile = files.thumbnail?.[0];
 
     if (!mainFile) {
-      unlinkSafe(thumbFile?.path);
       res.status(400).json({ success: false, error: 'Attachment file is required' });
       return;
     }
+
+    let storedMainKey: string | null = null;
+    let storedThumbKey: string | null = null;
 
     try {
       const report = await prisma.dailySiteReport.findFirst({
         where: { id: req.params.reportId, projectId: req.params.projectId },
       });
       if (!report) {
-        unlinkSafe(mainFile.path);
-        unlinkSafe(thumbFile?.path);
         res.status(404).json({ success: false, error: 'Site report not found' });
         return;
       }
@@ -622,8 +589,6 @@ router.post(
           select: { id: true },
         });
         if (!validBoq) {
-          unlinkSafe(mainFile.path);
-          unlinkSafe(thumbFile?.path);
           res.status(400).json({ success: false, error: 'Invalid BOQ item reference for this project' });
           return;
         }
@@ -631,7 +596,24 @@ router.post(
 
       const baseMime = normalizeMime(mainFile.mimetype || '');
       const isAudio = baseMime.startsWith('audio/');
-      const checksumSha256 = await computeSha256(mainFile.path);
+      const mainExt = getSafeExt(mainFile.originalname || '', baseMime);
+      const checksumSha256 = computeBufferSha256(mainFile.buffer);
+
+      storedMainKey = await putObject({
+        key: `site-reports/${uuidv4()}${mainExt}`,
+        body: mainFile.buffer,
+        contentType: baseMime,
+      });
+
+      if (thumbFile) {
+        const thumbMime = normalizeMime(thumbFile.mimetype || 'image/jpeg');
+        const thumbExt = getSafeExt(thumbFile.originalname || 'thumb.jpg', thumbMime);
+        storedThumbKey = await putObject({
+          key: `site-reports/thumbnails/${uuidv4()}${thumbExt}`,
+          body: thumbFile.buffer,
+          contentType: thumbMime,
+        });
+      }
 
       const rawCategory = typeof req.body.category === 'string' ? req.body.category.trim().toUpperCase() : 'GENERAL';
       const category = Object.values(PhotoCategory).includes(rawCategory as PhotoCategory)
@@ -658,8 +640,8 @@ router.post(
           fileName: mainFile.originalname,
           mimeType: baseMime,
           sizeBytes: mainFile.size,
-          storagePath: mainFile.filename,
-          thumbnailPath: thumbFile ? thumbFile.filename : null,
+          storagePath: storedMainKey,
+          thumbnailPath: storedThumbKey,
           checksumSha256,
           width: width && Number.isFinite(width) ? width : null,
           height: height && Number.isFinite(height) ? height : null,
@@ -696,8 +678,10 @@ router.post(
 
       res.status(201).json({ success: true, data: attachment });
     } catch (err) {
-      unlinkSafe(mainFile.path);
-      unlinkSafe(thumbFile?.path);
+      await Promise.all([
+        deleteObject(storedMainKey, 'site-reports'),
+        deleteObject(storedThumbKey, 'thumbnails'),
+      ]);
       throw err;
     }
   }
@@ -777,10 +761,10 @@ router.delete(
     }
 
     await prisma.mediaAttachment.delete({ where: { id: attachment.id } });
-    unlinkSafe(path.resolve(attachmentDir, path.basename(attachment.storagePath)));
-    if (attachment.thumbnailPath) {
-      unlinkSafe(path.resolve(thumbnailDir, path.basename(attachment.thumbnailPath)));
-    }
+    await Promise.all([
+      deleteObject(attachment.storagePath, 'site-reports'),
+      deleteObject(attachment.thumbnailPath, 'thumbnails'),
+    ]);
 
     await recordAuditLog({
       actorId: req.auth!.userId,
@@ -812,26 +796,24 @@ router.get(
     }
 
     const wantThumb = req.query.variant === 'thumb' && attachment.thumbnailPath;
-    const targetDir = wantThumb ? thumbnailDir : attachmentDir;
-    const targetName = path.basename(wantThumb ? attachment.thumbnailPath! : attachment.storagePath);
-    const safePath = path.resolve(targetDir, targetName);
+    let stored = wantThumb
+      ? await getObjectStream(attachment.thumbnailPath!, 'thumbnails')
+      : await getObjectStream(attachment.storagePath, 'site-reports');
+    let servingThumb = Boolean(wantThumb && stored);
 
-    if (!safePath.startsWith(targetDir + path.sep) || !fs.existsSync(safePath)) {
-      // Fallback to original if thumb missing
-      const fallbackPath = path.resolve(attachmentDir, path.basename(attachment.storagePath));
-      if (!fallbackPath.startsWith(attachmentDir + path.sep) || !fs.existsSync(fallbackPath)) {
-        res.status(404).json({ success: false, error: 'Attachment file missing on disk' });
-        return;
-      }
-      res.setHeader('Content-Type', attachment.mimeType);
-      res.setHeader('Cache-Control', 'private, max-age=86400');
-      res.sendFile(fallbackPath);
+    if (!stored && wantThumb) {
+      stored = await getObjectStream(attachment.storagePath, 'site-reports');
+      servingThumb = false;
+    }
+
+    if (!stored) {
+      res.status(404).json({ success: false, error: 'Attachment file missing from storage' });
       return;
     }
 
-    res.setHeader('Content-Type', wantThumb ? 'image/jpeg' : attachment.mimeType);
+    res.setHeader('Content-Type', servingThumb ? stored.contentType || 'image/jpeg' : attachment.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=86400');
-    if (!wantThumb && attachment.checksumSha256) {
+    if (!servingThumb && attachment.checksumSha256) {
       res.setHeader('ETag', `"${attachment.checksumSha256}"`);
     }
     if (req.query.download === '1') {
@@ -840,7 +822,14 @@ router.get(
     } else {
       res.setHeader('Content-Disposition', 'inline');
     }
-    res.sendFile(safePath);
+    stored.stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ success: false, error: 'Failed to stream attachment' });
+      } else {
+        res.end();
+      }
+    });
+    stored.stream.pipe(res);
   }
 );
 

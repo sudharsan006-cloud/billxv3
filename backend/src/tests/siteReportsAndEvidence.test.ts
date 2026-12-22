@@ -179,9 +179,9 @@ describe('Daily Site Reports, Permanent Media Storage & Measurement Photo Eviden
     prismaMock.dailySiteReport.findFirst.mockResolvedValueOnce({ id: REP_1, projectId: PROJ_A });
     prismaMock.boqItem.findFirst.mockResolvedValueOnce({ id: BOQ_1 });
     prismaMock.mediaAttachment.create.mockImplementationOnce(async ({ data }: any) => {
-      uploadedDiskFiles.push(path.resolve(env.UPLOAD_DIR, 'site-reports', data.storagePath));
+      uploadedDiskFiles.push(path.resolve(env.UPLOAD_DIR, data.storagePath));
       if (data.thumbnailPath) {
-        uploadedDiskFiles.push(path.resolve(env.UPLOAD_DIR, 'site-reports', 'thumbnails', data.thumbnailPath));
+        uploadedDiskFiles.push(path.resolve(env.UPLOAD_DIR, data.thumbnailPath));
       }
       return {
         id: ATT_PHOTO,
@@ -211,7 +211,7 @@ describe('Daily Site Reports, Permanent Media Storage & Measurement Photo Eviden
     // Accept audio/webm;codecs=opus voice note
     prismaMock.dailySiteReport.findFirst.mockResolvedValueOnce({ id: REP_1, projectId: PROJ_A });
     prismaMock.mediaAttachment.create.mockImplementationOnce(async ({ data }: any) => {
-      uploadedDiskFiles.push(path.resolve(env.UPLOAD_DIR, 'site-reports', data.storagePath));
+      uploadedDiskFiles.push(path.resolve(env.UPLOAD_DIR, data.storagePath));
       return { id: 'aud-1', ...data, createdAt: new Date() };
     });
     const audioRes = await request(app)
