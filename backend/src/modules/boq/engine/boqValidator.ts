@@ -308,9 +308,16 @@ export function validateWorkbookImport(params: {
     const rowsInTable = ws.rows.filter(
       (r) => r.rowNumber > table.headerRowNumber && r.rowNumber <= table.endRow
     );
+    const hasDecimalItemNos =
+      itemNoCol !== null &&
+      rowsInTable.some(
+        (r) =>
+          r.rowHint === 'data' &&
+          /^\d+\.\d+/.test(cellText(r, itemNoCol))
+      );
 
     for (const row of rowsInTable) {
-      if (row.isBlank) continue;
+      if (row.isBlank || row.rowHint === 'header_candidate') continue;
 
       if (row.rowHint === 'repeated_header') {
         skippedRepeatedHeaders++;
@@ -369,8 +376,35 @@ export function validateWorkbookImport(params: {
       const rawPricing = cellText(row, pricingCol);
       const rawNonBoq = cellText(row, nonBoqCol).toLowerCase();
 
+      // Detect hierarchical section/sub-section header rows (e.g. "0.01 | CIVIL WORKS",
+      // "1 | PAINTING", "17 | MGPS Works") where description is present and unit/qty/rate/amount
+      // are all blank with no formula errors.
+      const hasFormulaError = row.cells.some(
+        (c) => c.col >= table.startCol && c.col <= table.endCol && c.dataType === 'error'
+      );
+      if (
+        rawDesc &&
+        !rawUnit &&
+        !rawQty &&
+        !rawRate &&
+        !rawAmt &&
+        !hasFormulaError &&
+        !ov?.unit &&
+        ov?.plannedQuantity === undefined &&
+        ov?.unitRate === undefined
+      ) {
+        currentSection = rawDesc.replace(/:\s*$/, '').trim() || currentSection;
+        continue;
+      }
+
+      const parsedRawItemNo = rawItemNo ? Number(rawItemNo) : NaN;
       const itemNo =
-        rawItemNo && Number.isFinite(Number(rawItemNo)) ? Number(rawItemNo) : seq;
+        !hasDecimalItemNos &&
+        Number.isInteger(parsedRawItemNo) &&
+        parsedRawItemNo > 0 &&
+        parsedRawItemNo <= 2_147_483_647
+          ? parsedRawItemNo
+          : seq;
 
       // Extract optional [DSR-CODE] prefix in description
       const dsrMatch = /^\[([A-Za-z0-9.-]+)\]\s*(.+)$/.exec(rawDesc);
@@ -591,11 +625,38 @@ export function validateWorkbookImport(params: {
         });
       }
 
-      // Rate parsing (supports trailing "/cum", "per cum", "Rs. 250/-")
+      // Rate parsing (supports trailing "/cum", "per cum", "Rs. 250/-", and unpriced blank tender rows)
+      const isBlankUnpricedTenderRate =
+        ov?.unitRate === undefined &&
+        rawRate.trim() === '' &&
+        Boolean(cleanDescription) &&
+        Boolean(effectiveRawUnit) &&
+        qtyValid &&
+        qtyVal >= 0;
+
       const rateParsed =
         ov?.unitRate !== undefined
           ? { value: ov.unitRate, valid: Number.isFinite(ov.unitRate), original: String(ov.unitRate) }
-          : parseQuantityValue(rawRate);
+          : isBlankUnpricedTenderRate
+            ? { value: 0, valid: true, original: '' }
+            : parseQuantityValue(rawRate);
+
+      if (isBlankUnpricedTenderRate && pricingType !== 'PROVISIONAL_SUM' && pricingType !== 'LUMP_SUM') {
+        rowIssues.push({
+          sheetName: ws.sheetName,
+          tableId: table.tableId,
+          rowNumber: row.rowNumber,
+          colIndex: rateCol ?? undefined,
+          itemCode: canonicalItemCode,
+          field: 'unitRate',
+          code: 'UNPRICED_TENDER_ITEM',
+          status: 'WARNING',
+          severity: 'WARNING',
+          originalValue: '',
+          expectedValue: '0',
+          message: `Row ${row.rowNumber}: Rate is blank (unpriced tender item). Imported with ₹0 — enter your quoted rate before billing.`,
+        });
+      }
 
       if (!rateParsed.valid) {
         if (pricingType === 'PROVISIONAL_SUM' || pricingType === 'LUMP_SUM') {

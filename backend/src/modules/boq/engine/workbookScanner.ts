@@ -88,10 +88,10 @@ const TAMIL_HEADER_KEYWORDS = [
 ];
 
 const SUBTOTAL_REGEX =
-  /^\s*(?:sub[\s-]*total|grand[\s-]*total|net[\s-]*total|total\s*(?:$|[:(\-]|\b(?:for|amount|amt|cost|value|boq|tender|contract|estimate|section|page|bill|c\/f|b\/f|rs|inr|excl|incl|carried|brought))|carried[\s]+forward|brought[\s]+forward|c\/f|b\/f|balance[\s]+c\/f|amount[\s]+in[\s]+words|rupees[\s]+in[\s]+words|say[\s]+rs|round[\s-]*off|(?:துணை[\s-]*)?மொத்த(?:ம்|த்?\s*தொகை)|கூட்டுத்தொகை)/i;
+  /^\s*(?:sub[\s-]*total|grand[\s-]*total|net[\s-]*total|total\s*(?:$|[:(\-]|\b(?:for|amount|amt|cost|value|boq|tender|contract|estimate|section|page|bill|c\/f|b\/f|rs|inr|excl|incl|carried|brought|in\s+(?:figures|words)))|quoted\s+rate\s+in\s+(?:figures|words)|tendered\s+rate\s+in\s+(?:figures|words)|net\s+amount\s+in\s+(?:figures|words)|carried[\s]+forward|brought[\s]+forward|c\/f|b\/f|balance[\s]+c\/f|amount[\s]+in[\s]+words|rupees[\s]+in[\s]+words|say[\s]+rs|round[\s-]*off|(?:துணை[\s-]*)?மொத்த(?:ம்|த்?\s*தொகை)|கூட்டுத்தொகை)/i;
 
 const FOOTER_NOISE_REGEX =
-  /^\s*(?:say\s+rupees|amount\s+in\s+words|rupees\s+in\s+words|note\s*:|disclaimer\s*:|e\.?\s*&\s*o\.?\s*e\.?|authorized\s+signatory|authorised\s+signatory|prepared\s+by\s*:|checked\s+by\s*:|approved\s+by\s*:|verified\s+by\s*:|reviewed\s+by\s*:|page\s+\d+\s+of\s+\d+|continued\s+on\s+next)/i;
+  /^\s*(?:say\s+rupees|amount\s+in\s+words|rupees\s+in\s+words|inr\s+zero\s+only|zero\s+only|note\s*:|disclaimer\s*:|e\.?\s*&\s*o\.?\s*e\.?|authorized\s+signatory|authorised\s+signatory|prepared\s+by\s*:|checked\s+by\s*:|approved\s+by\s*:|verified\s+by\s*:|reviewed\s+by\s*:|page\s+\d+\s+of\s+\d+|continued\s+on\s+next)/i;
 
 const PURE_CODE_OR_NUM_REGEX = /^[\s₹$€£+\-.,()0-9/]+$/;
 const NUMERIC_TEXT_REGEX = /^[\s₹$€£+\-,(]*\d[\d,\s]*(?:\.\d+)?[\s)%]*$/;
@@ -301,6 +301,27 @@ function normalizeHeaderSignature(cells: string[]): string {
 
 function hasAnyNumericCell(row: ScannedRow): boolean {
   return row.cells.some((c) => c.dataType === 'number' || c.formula !== undefined);
+}
+
+/**
+ * Detects NIC GePNIC / CPPP / PWD column-index numbering rows placed directly beneath headers
+ * (e.g. "1 | 2 | 3 | 4 | ... | 55").
+ */
+function looksLikeColumnIndexRow(row: ScannedRow, startCol: number, endCol: number): boolean {
+  if (row.isBlank) return false;
+  const values: number[] = [];
+  for (let c = startCol; c <= endCol && c < row.cells.length; c++) {
+    const txt = row.cells[c]?.formattedText.trim() ?? '';
+    if (!txt) continue;
+    if (!/^\d+$/.test(txt)) return false;
+    values.push(Number(txt));
+  }
+  if (values.length < 4 || values[0] !== 1) return false;
+  let consecutive = 0;
+  for (let idx = 0; idx < values.length; idx++) {
+    if (values[idx] === idx + 1) consecutive++;
+  }
+  return consecutive >= 4 && consecutive / values.length >= 0.8;
 }
 
 function buildCell(
@@ -549,6 +570,14 @@ function detectTablesInSheet(
         if (blankStreak >= 2 && dataRows.length > 0) {
           break;
         }
+        j++;
+        continue;
+      }
+
+      // Skip column-index numbering row directly below the header (e.g. "1 | 2 | 3 | ... | 55")
+      if (dataRows.length === 0 && looksLikeColumnIndexRow(cur, startCol, endCol)) {
+        cur.rowHint = 'header_candidate';
+        endRow = cur.rowNumber;
         j++;
         continue;
       }

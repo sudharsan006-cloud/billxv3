@@ -61,7 +61,7 @@ export function classifyTable(
       h === 'part' ||
       h.includes('விவரம்')
   );
-  const hasUnit = hasHeader((h) => h === 'unit' || h === 'uom' || h === 'u m' || h === 'u o m' || h === 'mu' || h.includes('unit of measure') || h.includes('measure unit') || h.includes('அலகு'));
+  const hasUnit = hasHeader((h) => h === 'unit' || h === 'units' || h === 'uom' || h === 'u m' || h === 'u o m' || h === 'mu' || h.includes('unit of measure') || h.includes('measure unit') || h.includes('அலகு'));
   const hasRate = hasHeader((h) => h.includes('rate') || h.includes('price') || h.includes('tariff') || h === 'r' || h.startsWith('r rs') || h.startsWith('r inr') || h.includes('விகிதம்') || h.includes('விலை'));
   const hasQty = hasHeader((h) => h.includes('qty') || h.includes('quant') || h === 'est q' || h === 'q' || h.includes('அளவு'));
   const hasAmt = hasHeader((h) => h.includes('amount') || h.includes('amt') || h.includes('total') || h.includes('cost') || h.includes('தொகை') || h.includes('மொத்தம்'));
@@ -270,20 +270,42 @@ export function classifyWorkbookTables(scan: WorkbookScanResult): WorksheetClass
   const results: WorksheetClassification[] = [];
   let seenMainBoq = false;
 
+  const hiddenBoqCandidates: Array<{ cls: WorksheetClassification; dataRowCount: number }> = [];
+
   for (const ws of scan.worksheets) {
     if (ws.isEmpty || ws.tables.length === 0) continue;
     for (const table of ws.tables) {
       const cls = classifyTable(ws, table, seenMainBoq);
-      // Hidden sheets are never silently auto-included as BOQ items
+      // Hidden sheets are never silently auto-included when a visible BOQ sheet exists
       if (ws.isHidden && cls.includeAsBoqItems) {
         cls.includeAsBoqItems = false;
         cls.evidence.push('Hidden worksheet excluded from automatic import — enable manually if intended.');
+        hiddenBoqCandidates.push({ cls, dataRowCount: table.dataRowCount });
       }
       if (cls.category === 'MAIN_BOQ' && cls.includeAsBoqItems) {
         seenMainBoq = true;
       }
       results.push(cls);
     }
+  }
+
+  // Government eProcurement templates (e.g. NIC GePNIC BoQ_Ver3.0) store the real BOQ inside a
+  // hidden/veryHidden worksheet while leaving only a "Please Enable Macros" splash sheet visible.
+  // If NO visible BOQ table exists, auto-include the hidden MAIN_BOQ/BOQ_CONTINUATION tables so
+  // users aren't left with 0 extracted rows.
+  const hasVisibleBoq = results.some((r) => r.includeAsBoqItems);
+  if (!hasVisibleBoq && hiddenBoqCandidates.length > 0) {
+    const primaryHidden = hiddenBoqCandidates
+      .filter((h) => (h.cls.category === 'MAIN_BOQ' || h.cls.category === 'BOQ_CONTINUATION') && h.dataRowCount > 0)
+      .sort((a, b) => b.cls.confidence - a.cls.confidence || b.dataRowCount - a.dataRowCount);
+    primaryHidden.forEach((entry, idx) => {
+      entry.cls.category = idx === 0 ? 'MAIN_BOQ' : 'BOQ_CONTINUATION';
+      entry.cls.includeAsBoqItems = true;
+      entry.cls.evidence = [
+        ...entry.cls.evidence.filter((e) => !e.startsWith('Hidden worksheet excluded')),
+        'Auto-included hidden BOQ worksheet because no visible BOQ sheet exists (common in government eProcurement templates). Review before commit.',
+      ];
+    });
   }
 
   return results;

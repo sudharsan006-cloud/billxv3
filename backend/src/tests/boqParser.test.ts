@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as XLSX from 'xlsx';
 import { ProjectType } from '@prisma/client';
 import { generateProjectBoqTemplate } from '../modules/boq/boqTemplates';
-import { parseBoqWorkbook } from '../modules/boq/boqParser';
+import { inspectBoqColumns, parseBoqWorkbook } from '../modules/boq/boqParser';
 
 describe('BOQ Templates & Non-Guessing Excel Parser', () => {
   it('generates valid 6-column BOQ templates for all 6 required civil project types and round-trip parses ROADS cleanly', async () => {
@@ -70,5 +70,35 @@ describe('BOQ Templates & Non-Guessing Excel Parser', () => {
     const parsed = parseBoqWorkbook(buffer, ProjectType.ROADS);
     expect(parsed.hasBlockingErrors).toBe(true);
     expect(parsed.issues.some((i) => i.code === 'INVALID_NUMERIC')).toBe(true);
+  });
+
+  it('handles unpriced NIC GePNIC .xls tenders with numbering row, section headings, and footers', () => {
+    const wb = XLSX.utils.book_new();
+    const aoa = [
+      ['Item Rate BoQ'],
+      ['Sl.\nNo.', 'Item Description', 'Item Code / Make', 'Quantity', 'Units', 'Estimated Rate Rs. P', 'BASIC RATE In Figures To be entered by the Bidder Rs. P', 'TOTAL AMOUNT Without Taxes in Rs. P'],
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      ['1', 'PAINTING'],
+      ['1.01', 'Primer and emulsion paint', '', 100, 'Sqm', '', '', 0],
+      ['2', 'Switchboard fixing', '', 2, 'Each', '', '', 0],
+      ['Total in Figures', '', '', '', '', '', '', 0],
+    ];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'BoQ1');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Please Enable Macros']]), 'Macros');
+    wb.Workbook = { Sheets: [{ name: 'BoQ1', Hidden: 2 }, { name: 'Macros', Hidden: 0 }] };
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xls' }) as Buffer;
+
+    const insp = inspectBoqColumns(buffer);
+    expect(insp.selectedSheet).toBe('BoQ1');
+    expect(insp.suggestedMapping.rateCol).toBe(6);
+    expect(insp.suggestedMapping.amountCol).toBe(7);
+    expect(insp.sampleRows[0]?.[0]).toBe('1'); // skips column-index row 1..8
+
+    const parsed = parseBoqWorkbook(buffer, ProjectType.BUILDINGS);
+    expect(parsed.hasBlockingErrors).toBe(false);
+    expect(parsed.items).toHaveLength(2);
+    expect(parsed.items.every((i) => Number.isInteger(i.itemNo))).toBe(true);
+    expect(parsed.items[0].sectionName).toBe('PAINTING');
+    expect(parsed.items[0].issues.some((x) => x.code === 'UNPRICED_TENDER_ITEM')).toBe(true);
   });
 });

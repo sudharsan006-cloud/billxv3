@@ -14,6 +14,7 @@ export interface BoqParseIssue {
     | 'AMBIGUOUS_UNIT'
     | 'MATH_MISMATCH'
     | 'INVALID_NUMERIC'
+    | 'UNPRICED_TENDER_ITEM'
     | 'MISSING_FIELD'
     | 'DUPLICATE_ITEM_CODE';
   severity: ParseIssueSeverity;
@@ -84,15 +85,52 @@ function selectBoqSheetName(wb: XLSX.WorkBook, preferredSheet?: string): string 
   return sheetName;
 }
 
+function normalizeHeaderLabel(raw: unknown): string {
+  return String(raw ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function isColumnIndexRow(row: unknown[]): boolean {
+  const vals: number[] = [];
+  for (const c of row) {
+    const t = String(c ?? '').trim();
+    if (!t) continue;
+    if (!/^\d+$/.test(t)) return false;
+    vals.push(Number(t));
+  }
+  if (vals.length < 4 || vals[0] !== 1) return false;
+  let seqHits = 0;
+  for (let i = 0; i < vals.length; i++) if (vals[i] === i + 1) seqHits++;
+  return seqHits >= 4 && seqHits / vals.length >= 0.8;
+}
+
+function isLegacyTenderFooterRow(row: unknown[]): boolean {
+  const firstCells = row
+    .slice(0, 4)
+    .map((c) => normalizeHeaderLabel(c))
+    .filter(Boolean);
+  return firstCells.some((t) =>
+    /^(total\s+in\s+(figures|words)|quoted\s+rate\s+in\s+(figures|words)|grand\s+total|sub[\s-]*total|net\s+total|amount\s+in\s+words|rupees\s+in\s+words|inr\s+zero\s+only)/.test(
+      t
+    )
+  );
+}
+
 function suggestColumnMappingFromHeaders(rawHeaders: string[]): Partial<BoqColumnMapping> {
-  const normalized = rawHeaders.map((h) => h.trim().toLowerCase());
+  const normalized = rawHeaders.map((h) => normalizeHeaderLabel(h));
   const findFirst = (pred: (h: string) => boolean): number | undefined => {
     const idx = normalized.findIndex(pred);
     return idx === -1 ? undefined : idx;
   };
+  const bidderRateCol = findFirst(
+    (h) =>
+      /\b(basic\s+rate|bidder|to\s+be\s+entered|quoted\s+rate|tendered\s+rate)\b/.test(h) &&
+      !h.includes('gst') &&
+      !h.includes('with tax') &&
+      !h.includes('in words')
+  );
 
   return {
-    itemNoCol: findFirst((h) => ['item no', 'sl no', 's.no', 'sr no', 'sl.no'].includes(h)),
+    itemNoCol: findFirst((h) => ['item no', 'sl no', 'sl. no.', 'sl.no.', 's.no', 'sr no', 'sl.no'].includes(h)),
     itemCodeCol: findFirst((h) =>
       (h.includes('code') || h.includes('boq ref') || h.includes('ref code') || h.includes('dsr')) &&
       !h.includes('drawing') &&
@@ -101,7 +139,13 @@ function suggestColumnMappingFromHeaders(rawHeaders: string[]): Partial<BoqColum
     descriptionCol: findFirst(
       (h) => h.includes('description') || h.includes('particular') || h.includes('work item') || h.includes('scope')
     ),
-    unitCol: findFirst((h) => h === 'unit' || h === 'uom' || (h.includes('unit') && !h.includes('rate') && !h.includes('price') && !h.includes('cost'))),
+    unitCol: findFirst(
+      (h) =>
+        h === 'unit' ||
+        h === 'units' ||
+        h === 'uom' ||
+        (h.includes('unit') && !h.includes('rate') && !h.includes('price') && !h.includes('cost'))
+    ),
     quantityCol: findFirst(
       (h) =>
         (h === 'quantity' || h === 'qty' || (h.includes('plan') && h.includes('qty')) || h.includes('qty')) &&
@@ -110,15 +154,37 @@ function suggestColumnMappingFromHeaders(rawHeaders: string[]): Partial<BoqColum
         !h.includes('this bill') &&
         !h.includes('balance')
     ),
-    rateCol: findFirst((h) => h === 'rate' || h === 'unit rate' || h.includes('rate') || h.includes('price') || h.includes('tariff')),
+    rateCol:
+      bidderRateCol ??
+      findFirst(
+        (h) =>
+          (h === 'rate' || h === 'unit rate' || h.includes('rate') || h.includes('price') || h.includes('tariff')) &&
+          !h.includes('gst') &&
+          !h.includes('with tax') &&
+          !h.includes('estimated rate') &&
+          !h.includes('in words')
+      ) ??
+      findFirst((h) => h.includes('estimated rate')),
     amountCol: findFirst(
       (h) =>
         (h === 'amount' || h.includes('amount') || h.includes('total') || h === 'cost' || h.includes('line total')) &&
         !h.includes('prev') &&
         !h.includes('this bill') &&
-        !h.includes('upto')
+        !h.includes('upto') &&
+        !h.includes('with tax') &&
+        !h.includes('incl') &&
+        !h.includes('gst') &&
+        !h.includes('in words')
     ),
-    sectionCol: findFirst((h) => h.includes('section') || h.includes('category') || h.includes('head') || h.includes('scope group')),
+    sectionCol: findFirst(
+      (h) =>
+        (h.includes('section') || h.includes('category') || h.includes('head') || h.includes('scope group')) &&
+        !h.includes('cenvat') &&
+        !h.includes('excise') &&
+        !h.includes('duty') &&
+        !h.includes('tax') &&
+        !h.includes('credit')
+    ),
   };
 }
 
@@ -189,7 +255,7 @@ export function inspectBoqColumns(
 
   const sampleRows = rows
     .slice(headerRowIdx + 1)
-    .filter((r) => (r ?? []).some((c) => String(c ?? '').trim() !== ''))
+    .filter((r) => (r ?? []).some((c) => String(c ?? '').trim() !== '') && !isColumnIndexRow(r ?? []))
     .slice(0, 8)
     .map((r) => Array.from({ length: maxWidth }, (_, idx) => String(r[idx] ?? '').trim()));
 
@@ -277,10 +343,10 @@ export function parseBoqWorkbook(
     // Auto-locate header row supporting 6-column V3 or V2 layouts
     for (let i = 0; i < Math.min(20, rows.length); i++) {
       const row = rows[i] ?? [];
-      const normalized = row.map((c) => String(c ?? '').trim().toLowerCase());
-      const hasItem = normalized.some((h) => h === 'item no' || h === 'item code' || h === 'sl no' || h === 's.no');
+      const normalized = row.map((c) => normalizeHeaderLabel(c));
+      const hasItem = normalized.some((h) => ['item no', 'item code', 'sl no', 'sl. no.', 'sl.no.', 's.no', 'sr no'].includes(h));
       const hasDesc = normalized.some((h) => h.includes('description'));
-      const hasUnit = normalized.some((h) => h === 'unit');
+      const hasUnit = normalized.some((h) => h === 'unit' || h === 'units' || h === 'uom');
       if (hasItem && hasDesc && hasUnit) {
         headerRowIdx = i;
         break;
@@ -293,16 +359,17 @@ export function parseBoqWorkbook(
       );
     }
 
-    const headers = (rows[headerRowIdx] ?? []).map((h) => String(h ?? '').trim().toLowerCase());
+    const headerStrings = (rows[headerRowIdx] ?? []).map((h) => String(h ?? ''));
+    const suggested = suggestColumnMappingFromHeaders(headerStrings);
     colIdx = {
-      itemNo: headers.findIndex((h) => h === 'item no' || h === 'sl no' || h === 's.no'),
-      itemCode: headers.findIndex((h) => h === 'item code'),
-      description: headers.findIndex((h) => h.includes('description')),
-      unit: headers.findIndex((h) => h === 'unit'),
-      quantity: headers.findIndex((h) => h === 'quantity' || (h.includes('plan') && h.includes('qty'))),
-      rate: headers.findIndex((h) => h === 'rate' || h === 'unit rate'),
-      amount: headers.findIndex((h) => h === 'amount' || (h.includes('plan') && h.includes('amt'))),
-      section: headers.findIndex((h) => h.includes('section') || h.includes('category')),
+      itemNo: suggested.itemNoCol ?? -1,
+      itemCode: suggested.itemCodeCol ?? -1,
+      description: suggested.descriptionCol ?? -1,
+      unit: suggested.unitCol ?? -1,
+      quantity: suggested.quantityCol ?? -1,
+      rate: suggested.rateCol ?? -1,
+      amount: suggested.amountCol ?? -1,
+      section: suggested.sectionCol ?? -1,
     };
 
     if (colIdx.description === -1 || colIdx.unit === -1 || colIdx.quantity === -1 || colIdx.rate === -1) {
@@ -324,16 +391,29 @@ export function parseBoqWorkbook(
   let currentSection = 'General Scope';
   let seq = 1;
 
+  const hasDecimalItemNos =
+    colIdx.itemNo !== -1 &&
+    rows
+      .slice(headerRowIdx + 1)
+      .some((r) => /^\d+\.\d+/.test(String((r ?? [])[colIdx.itemNo] ?? '').trim()));
+
   for (let r = headerRowIdx + 1; r < rows.length; r++) {
     const row = rows[r] ?? [];
     const nonEmptyCount = row.filter((c) => String(c ?? '').trim() !== '').length;
     if (nonEmptyCount === 0) continue;
+
+    // Skip NIC GePNIC column numbering row (1 | 2 | 3 | ... | N) right beneath headers
+    if (items.length === 0 && isColumnIndexRow(row)) continue;
+
+    // Skip tender footer/summary rows (Total in Figures, Quoted Rate in Figures/Words, etc.)
+    if (isLegacyTenderFooterRow(row)) continue;
 
     const firstCell = String(row[0] ?? '').trim();
     const descCell = String(row[colIdx.description] ?? '').trim();
     const unitCell = String(row[colIdx.unit] ?? '').trim();
     const qtyCell = row[colIdx.quantity];
     const rateCell = row[colIdx.rate];
+    const amtRaw = colIdx.amount !== -1 ? String(row[colIdx.amount] ?? '').trim() : '';
 
     if (colIdx.section !== -1) {
       const explicitSec = String(row[colIdx.section] ?? '').trim();
@@ -342,9 +422,12 @@ export function parseBoqWorkbook(
       }
     }
 
-    // Section banner detection: text in first column while description/unit/rate empty
-    if (firstCell && !descCell && !unitCell && String(rateCell ?? '').trim() === '') {
-      currentSection = firstCell;
+    // Section banner detection: heading text in first column or description while unit/qty/rate/amount empty
+    if (
+      (firstCell && !descCell && !unitCell && String(rateCell ?? '').trim() === '') ||
+      (descCell && !unitCell && String(qtyCell ?? '').trim() === '' && String(rateCell ?? '').trim() === '' && amtRaw === '')
+    ) {
+      currentSection = (descCell || firstCell).replace(/:\s*$/, '').trim() || currentSection;
       sectionsSet.add(currentSection);
       continue;
     }
@@ -357,7 +440,11 @@ export function parseBoqWorkbook(
     const rowNumber = r + 1;
     const rawItemNo = colIdx.itemNo !== -1 ? String(row[colIdx.itemNo] ?? '').trim() : '';
     const rawCode = colIdx.itemCode !== -1 ? String(row[colIdx.itemCode] ?? '').trim() : '';
-    const itemNo = Number.isFinite(Number(rawItemNo)) && rawItemNo !== '' ? Number(rawItemNo) : seq;
+    const parsedRawNo = rawItemNo !== '' ? Number(rawItemNo) : NaN;
+    const itemNo =
+      !hasDecimalItemNos && Number.isInteger(parsedRawNo) && parsedRawNo > 0 && parsedRawNo <= 2_147_483_647
+        ? parsedRawNo
+        : seq;
     const dsrMatch = descCell.match(/^\[([A-Za-z0-9.-]+)\]\s*(.+)$/);
     const extractedDsr = dsrMatch ? dsrMatch[1] : null;
     const cleanDescription = dsrMatch ? dsrMatch[2].trim() : descCell;
@@ -412,9 +499,15 @@ export function parseBoqWorkbook(
       });
     }
 
-    // Quantity & Rate validation
+    // Quantity & Rate validation (allow blank rate on unpriced tender BOQ items with warning)
     const qtyParsed = parseNumberStrict(qtyCell);
-    const rateParsed = parseNumberStrict(rateCell);
+    const isBlankUnpricedRate =
+      String(rateCell ?? '').trim() === '' &&
+      Boolean(cleanDescription) &&
+      Boolean(unitCell) &&
+      qtyParsed.valid &&
+      qtyParsed.value >= 0;
+    const rateParsed = isBlankUnpricedRate ? { value: 0, valid: true } : parseNumberStrict(rateCell);
     if (!qtyParsed.valid || qtyParsed.value < 0) {
       rowIssues.push({
         rowNumber,
@@ -425,7 +518,16 @@ export function parseBoqWorkbook(
         message: `Row ${rowNumber}: Invalid Quantity "${qtyCell}"`,
       });
     }
-    if (!rateParsed.valid || rateParsed.value < 0) {
+    if (isBlankUnpricedRate) {
+      rowIssues.push({
+        rowNumber,
+        itemCode,
+        code: 'UNPRICED_TENDER_ITEM',
+        severity: 'WARNING',
+        field: 'unitRate',
+        message: `Row ${rowNumber}: Rate is blank (unpriced tender item). Imported with ₹0 — enter quoted rate before billing.`,
+      });
+    } else if (!rateParsed.valid || rateParsed.value < 0) {
       rowIssues.push({
         rowNumber,
         itemCode,

@@ -73,7 +73,7 @@ export const COLUMN_ALIAS_RULES: AliasRule[] = [
     field: 'section',
     exact: ['section', 'boq section', 'category', 'scope group', 'head', 'work head', 'sub head', 'trade', 'group', 'part', 'பிரிவு'],
     contains: ['section', 'scope group', 'category', 'sub head', 'work head', 'பிரிவு'],
-    antiTokens: ['road section', 'pier', 'chainage'],
+    antiTokens: ['road section', 'pier', 'chainage', 'cenvat', 'excise', 'duty', 'credit', 'tax', 'gst', 'vat', 'levy', 'cess', 'supplies under'],
   },
   // ── Description ──
   {
@@ -99,8 +99,8 @@ export const COLUMN_ALIAS_RULES: AliasRule[] = [
   {
     field: 'suppliedAmount',
     exact: ['amount', 'amt', 'ext amt', 'total amount', 'total cost', 'line total', 'cost', 'planned amt', 'planned amount', 'boq amount', 'value', 'total value', 'total price', 'ext amount', 'total', 'தொகை', 'மொத்த தொகை', 'மொத்தம்'],
-    contains: ['planned amt', 'planned amount', 'boq amount', 'ext amt', 'total amount', 'line total', 'total cost', 'total value', 'amount', 'தொகை'],
-    antiTokens: ['upto prev', 'prev', 'this bill', 'upto date', 'up to date', 'balance', 'actual', 'gst', 'tax', 'tds', 'retention'],
+    contains: ['planned amt', 'planned amount', 'boq amount', 'ext amt', 'total amount without taxes', 'amount without taxes', 'total without taxes', 'basic amount', 'total amount', 'line total', 'total cost', 'total value', 'amount', 'தொகை'],
+    antiTokens: ['upto prev', 'prev', 'this bill', 'upto date', 'up to date', 'balance', 'actual', 'gst', 'tax', 'tds', 'retention', 'in words', 'words', 'zero only', 'with tax', 'inclusive'],
   },
   // ── Commercial / Extra flags ──
   {
@@ -313,10 +313,19 @@ export function mapTableColumns(
         continue;
       }
       // Guard tax-inclusive amount headers BEFORE parenthetical stripping removes "(Incl. GST)"
-      if (rule.field === 'suppliedAmount' && /\b(incl\.?|inclusive|with)\s+(of\s+)?(gst|tax|vat)\b/i.test(header)) {
+      if (rule.field === 'suppliedAmount' && /\b(incl\.?|inclusive|with)\s+(?:of\s+)?(?:gst|tax(?:es)?|vat)\b/i.test(header)) {
         continue;
       }
-      if (rule.antiTokens && rule.antiTokens.some((tok) => normalized.includes(tok))) {
+      // Allow explicit tax-exclusion phrases (e.g. "Total Amount Without Taxes", "Amount (Excl. GST)")
+      // to pass anti-token checks for 'tax'/'gst' while keeping tax-inclusive columns excluded.
+      const antiTokenText =
+        rule.field === 'suppliedAmount' || rule.field === 'unitRate'
+          ? normalized.replace(
+              /\b(?:without|excl(?:uding)?|before|net of)\s+(?:all\s+)?(?:taxes?|gst|vat|duties|levies)\b/g,
+              ' '
+            )
+          : normalized;
+      if (rule.antiTokens && rule.antiTokens.some((tok) => antiTokenText.includes(tok))) {
         continue;
       }
 
@@ -451,8 +460,41 @@ export function mapTableColumns(
   }
 
   let hasConflicts = false;
+  const BIDDER_RATE_RE = /\b(basic\s+rate|bidder|to\s+be\s+entered|quoted\s+rate|tendered\s+rate)\b/i;
+  const ESTIMATED_RATE_RE = /\b(estimated\s+rate|estimate\s+rate|dept(?:artmental)?\s+rate|base\s+estimate|sor\s+rate|reference\s+rate)\b/i;
+
   for (const [field, colIndices] of targetBuckets.entries()) {
     if (colIndices.length > 1) {
+      // Semantic tie-breaker for government tender templates carrying BOTH an Estimated Rate
+      // and a bidder BASIC RATE column: prefer the single bidder rate cleanly and keep the
+      // departmental estimate as a preserved custom field (never guess if ambiguous!).
+      if (field === 'unitRate') {
+        const colliding = columns.filter(
+          (c) => colIndices.includes(c.colIndex) && c.targetField === 'unitRate' && c.status !== 'CONFIRMED'
+        );
+        const bidderWinners = colliding.filter((c) => BIDDER_RATE_RE.test(c.header));
+        const estimatedOthers = colliding.filter(
+          (c) => !BIDDER_RATE_RE.test(c.header) && ESTIMATED_RATE_RE.test(c.header)
+        );
+        if (
+          colliding.length === colIndices.length &&
+          bidderWinners.length === 1 &&
+          estimatedOthers.length === colliding.length - 1
+        ) {
+          bidderWinners[0].evidence.push(
+            'Preferred bidder/basic rate column over departmental estimated rate.'
+          );
+          for (const estCol of estimatedOthers) {
+            estCol.targetField = null;
+            estCol.status = 'UNKNOWN';
+            estCol.evidence.push(
+              'Preserved as custom field: bidder/basic rate column selected as canonical unitRate.'
+            );
+          }
+          continue;
+        }
+      }
+
       hasConflicts = true;
       for (const col of columns) {
         if (colIndices.includes(col.colIndex) && col.targetField === field) {
