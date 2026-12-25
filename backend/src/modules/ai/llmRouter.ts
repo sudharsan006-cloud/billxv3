@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { env } from '../../config/env';
 
-export type LlmProviderName = 'gemini' | 'groq' | 'openrouter';
+export type LlmProviderName = 'gemini' | 'groq' | 'openrouter' | 'nvidia';
 
 export interface LlmAttemptLog {
   provider: LlmProviderName;
@@ -31,6 +31,9 @@ export interface LlmRuntimeConfig {
   openrouterModel: string;
   openrouterSiteUrl: string;
   openrouterAppName: string;
+  nvidiaApiKey?: string;
+  nvidiaModel?: string;
+  nvidiaBaseUrl?: string;
 }
 
 const RATE_WINDOW_MS = 60_000;
@@ -69,6 +72,9 @@ export function getDefaultLlmConfig(): LlmRuntimeConfig {
     openrouterModel: env.OPENROUTER_MODEL,
     openrouterSiteUrl: env.OPENROUTER_SITE_URL,
     openrouterAppName: env.OPENROUTER_APP_NAME,
+    nvidiaApiKey: env.NVIDIA_API_KEY,
+    nvidiaModel: env.NVIDIA_MODEL,
+    nvidiaBaseUrl: env.NVIDIA_BASE_URL,
   };
 }
 
@@ -77,6 +83,7 @@ export function getConfiguredProviders(cfg: LlmRuntimeConfig = getDefaultLlmConf
     if (provider === 'gemini') return Boolean(cfg.geminiApiKey.trim());
     if (provider === 'groq') return Boolean(cfg.groqApiKey.trim());
     if (provider === 'openrouter') return Boolean(cfg.openrouterApiKey.trim());
+    if (provider === 'nvidia') return Boolean((cfg.nvidiaApiKey || '').trim());
     return false;
   });
 }
@@ -208,6 +215,42 @@ async function invokeProvider(
     return { ok: true, status: res.status, text, model };
   }
 
+  if (provider === 'nvidia') {
+    const model = cfg.nvidiaModel || 'nvidia/nemotron-3.5-lightning-30b-a3b';
+    const baseUrl = (cfg.nvidiaBaseUrl || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, '');
+    const res = await fetchWithTimeout(
+      `${baseUrl}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.nvidiaApiKey || ''}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 1024,
+          // Disable reasoning-trace tokens on Nemotron models so strict JSON returns quickly
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userContent },
+          ],
+        }),
+      },
+      cfg.timeoutMs,
+      fetchImpl
+    );
+    if (!res.ok) {
+      return { ok: false, status: res.status, model, reason: `HTTP ${res.status}` };
+    }
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = json.choices?.[0]?.message?.content ?? '';
+    return { ok: true, status: res.status, text, model };
+  }
+
   // OpenRouter
   const model = cfg.openrouterModel;
   const res = await fetchWithTimeout(
@@ -244,7 +287,7 @@ async function invokeProvider(
 
 /**
  * Sequential multi-provider JSON router:
- *   Gemini -> Groq -> OpenRouter -> deterministic fallback (caller-handled)
+ *   Gemini -> Groq -> OpenRouter -> NVIDIA NIM -> deterministic fallback (caller-handled)
  * Enforces privacy sanitization, timeouts, per-user rate limits, and strict Zod validation.
  */
 export async function callLlmJson<T>(params: {

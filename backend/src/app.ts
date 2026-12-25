@@ -64,6 +64,7 @@ export function createApp() {
         gemini: Boolean(env.GEMINI_API_KEY),
         groq: Boolean(env.GROQ_API_KEY),
         openrouter: Boolean(env.OPENROUTER_API_KEY),
+        nvidia: Boolean(env.NVIDIA_API_KEY),
       },
       timestamp: new Date().toISOString(),
     };

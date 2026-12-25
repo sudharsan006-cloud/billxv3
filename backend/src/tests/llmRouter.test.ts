@@ -12,7 +12,7 @@ import { applyBoqAiAssist } from '../modules/boq/engine/boqAiAssist';
 import { TableColumnMapping, WorksheetClassification } from '../modules/boq/engine/types';
 
 const TEST_CFG: LlmRuntimeConfig = {
-  fallbackOrder: ['gemini', 'groq', 'openrouter'],
+  fallbackOrder: ['gemini', 'groq', 'openrouter', 'nvidia'],
   timeoutMs: 2000,
   geminiApiKey: 'test-gemini',
   geminiModel: 'gemini-2.0-flash-lite',
@@ -22,6 +22,9 @@ const TEST_CFG: LlmRuntimeConfig = {
   openrouterModel: 'openrouter/free',
   openrouterSiteUrl: 'http://localhost:5173',
   openrouterAppName: 'BillX V3',
+  nvidiaApiKey: 'test-nvidia',
+  nvidiaModel: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+  nvidiaBaseUrl: 'https://integrate.api.nvidia.com/v1',
 };
 
 describe('Shared Multi-Provider Free-Tier LLM Router', () => {
@@ -41,9 +44,10 @@ describe('Shared Multi-Provider Free-Tier LLM Router', () => {
     expect(clean).not.toContain('25,000');
   });
 
-  it('fails over cleanly across Gemini (429) -> Groq (bad JSON) -> OpenRouter (200)', async () => {
+  it('fails over cleanly across Gemini (429) -> Groq (bad JSON) -> OpenRouter (503) -> NVIDIA NIM (200)', async () => {
     const called: string[] = [];
-    const mockFetch: typeof fetch = async (url) => {
+    let nvidiaBody = '';
+    const mockFetch: typeof fetch = async (url, init) => {
       const u = String(url);
       if (u.includes('generativelanguage.googleapis.com')) {
         called.push('gemini');
@@ -56,7 +60,12 @@ describe('Shared Multi-Provider Free-Tier LLM Router', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      called.push('openrouter');
+      if (u.includes('openrouter.ai')) {
+        called.push('openrouter');
+        return new Response('unavailable', { status: 503 });
+      }
+      called.push('nvidia');
+      nvidiaBody = String(init?.body || '');
       return new Response(
         JSON.stringify({
           choices: [{ message: { content: '```json\n{"tool":"getRaBills"}\n```' } }],
@@ -74,11 +83,12 @@ describe('Shared Multi-Provider Free-Tier LLM Router', () => {
       fetchImpl: mockFetch,
     });
 
-    expect(called).toEqual(['gemini', 'groq', 'openrouter']);
+    expect(called).toEqual(['gemini', 'groq', 'openrouter', 'nvidia']);
     expect(res.ok).toBe(true);
-    expect(res.provider).toBe('openrouter');
+    expect(res.provider).toBe('nvidia');
     expect(res.data).toEqual({ tool: 'getRaBills' });
-    expect(res.attempts).toHaveLength(3);
+    expect(res.attempts).toHaveLength(4);
+    expect(JSON.parse(nvidiaBody).chat_template_kwargs).toEqual({ enable_thinking: false });
   });
 
   it('extracts JSON safely and enforces per-user rate limit', () => {

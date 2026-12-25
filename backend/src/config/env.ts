@@ -29,7 +29,7 @@ const envSchema = z.object({
   COOKIE_SAME_SITE: z.enum(['lax', 'none', 'strict']).default('lax'),
   STORAGE_DRIVER: z.enum(['auto', 'local', 'blob']).default('auto'),
   UPLOAD_DIR: z.string().default('./uploads'),
-  LLM_FALLBACK_ORDER: z.string().default('gemini,groq,openrouter'),
+  LLM_FALLBACK_ORDER: z.string().default('gemini,groq,openrouter,nvidia'),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(20000).default(6000),
   GEMINI_API_KEY: z.string().optional().default(''),
   GEMINI_MODEL: z.string().default('gemini-flash-lite-latest'),
@@ -39,6 +39,9 @@ const envSchema = z.object({
   OPENROUTER_MODEL: z.string().default('openrouter/free'),
   OPENROUTER_SITE_URL: z.string().default('http://localhost:5173'),
   OPENROUTER_APP_NAME: z.string().default('BillX V3'),
+  NVIDIA_API_KEY: z.string().optional().default(''),
+  NVIDIA_MODEL: z.string().default('nvidia/nemotron-3.5-lightning-30b-a3b'),
+  NVIDIA_BASE_URL: z.string().default('https://integrate.api.nvidia.com/v1'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -54,7 +57,7 @@ export const env = {
     .filter(Boolean),
   llmFallbackOrder: parsed.data.LLM_FALLBACK_ORDER.split(',')
     .map((p) => p.trim().toLowerCase())
-    .filter((p): p is 'gemini' | 'groq' | 'openrouter' =>
-      p === 'gemini' || p === 'groq' || p === 'openrouter'
+    .filter((p): p is 'gemini' | 'groq' | 'openrouter' | 'nvidia' =>
+      p === 'gemini' || p === 'groq' || p === 'openrouter' || p === 'nvidia'
     ),
 };
