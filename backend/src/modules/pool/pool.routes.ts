@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { EquipmentStatus, MaintenanceType, OwnershipType, PurchaseOrderStatus, StockMovementType, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, userHasProjectAccess } from '../../middleware/rbac';
+import { authorize, authorizeAny, userHasProjectAccess } from '../../middleware/rbac';
 import { validateBoqItemsInProject } from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
@@ -25,8 +25,14 @@ const companyMaterialSchema = z.object({
   name: z.string().min(2).max(200),
   nameTa: z.string().max(200).optional().nullable(),
   category: z.string().min(1).max(80),
+  description: z.string().max(600).optional().nullable(),
+  aliases: z.string().max(300).optional().nullable(),
   unit: z.string().min(1).max(20),
   standardRate: z.coerce.number().min(0).default(0),
+  defaultGstRate: z.coerce.number().min(0).max(100).default(18),
+  gstSlabId: z.string().uuid().optional().nullable(),
+  hsnCode: z.string().max(20).optional().nullable(),
+  defaultWarehouseId: z.string().uuid().optional().nullable(),
   reorderLevel: z.coerce.number().min(0).default(0),
   openingStock: z.coerce.number().min(0).default(0),
 });
@@ -193,6 +199,7 @@ const createWorkerSchema = z.object({
   skill: z.string().min(2).max(100),
   dailyWageRate: z.coerce.number().min(0),
   phone: z.string().max(20).optional().nullable(),
+  vendorId: z.string().uuid().optional().nullable(),
 });
 
 const allocateWorkerSchema = z.object({
@@ -219,9 +226,10 @@ router.get(
   async (req, res) => {
     const canViewVal = await canViewInventoryValuation(req.auth!.role);
     const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
+    const activeOnly = req.query.activeOnly !== 'false';
 
     const materials = await prisma.material.findMany({
-      where: { projectId: null },
+      where: { projectId: null, ...(activeOnly ? { isActive: true } : {}) },
       orderBy: { code: 'asc' },
       include: {
         defaultWarehouse: { select: { id: true, code: true, name: true } },
@@ -279,9 +287,16 @@ router.post(
           name: body.name,
           nameTa: body.nameTa || null,
           category: body.category,
+          description: body.description || null,
+          aliases: body.aliases || null,
           unit: body.unit,
           standardRate: body.standardRate,
+          defaultGstRate: body.defaultGstRate,
+          gstSlabId: body.gstSlabId || null,
+          hsnCode: body.hsnCode || null,
+          defaultWarehouseId: body.defaultWarehouseId || null,
           reorderLevel: body.reorderLevel,
+          createdById: req.auth!.userId,
         },
       });
 
@@ -320,12 +335,12 @@ router.post(
 router.post(
   '/materials/receipt',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_GRN_ISSUE),
+  authorizeAny(PERMISSIONS.INVENTORY_MANAGE, PERMISSIONS.INVENTORY_REQ_PO),
   validate({ body: companyReceiptSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof companyReceiptSchema>;
     const material = await prisma.material.findFirst({
-      where: { id: body.materialId, projectId: null },
+      where: { id: body.materialId, projectId: null, isActive: true },
     });
     if (!material) {
       res.status(404).json({ success: false, error: 'Company material not found.' });
@@ -376,7 +391,7 @@ router.post(
     }
 
     const material = await prisma.material.findFirst({
-      where: { id: body.materialId, projectId: null },
+      where: { id: body.materialId, projectId: null, isActive: true },
       include: { stockLedger: true },
     });
     if (!material) {
@@ -439,6 +454,13 @@ router.post(
     const body = req.body as z.infer<typeof materialsInSchema>;
     const targetProjectId = body.receiptType === 'PROJECT_DIRECT' ? body.projectId || null : null;
 
+    if (body.receiptType === 'CENTRAL_WAREHOUSE' && req.auth!.role === UserRole.SITE_ENGINEER) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden: Site Engineers cannot record Central Warehouse receipts.',
+      });
+      return;
+    }
     if (body.receiptType === 'PROJECT_DIRECT' && !targetProjectId) {
       res.status(400).json({ success: false, error: 'Project is required for direct-to-project receipts.' });
       return;
@@ -458,6 +480,7 @@ router.post(
     const vendor = await prisma.vendor.findFirst({
       where: {
         id: body.vendorId,
+        isActive: true,
         ...(targetProjectId ? { OR: [{ projectId: null }, { projectId: targetProjectId }] } : {}),
       },
     });
@@ -495,6 +518,7 @@ router.post(
     const mats = await prisma.material.findMany({
       where: {
         id: { in: matIds },
+        isActive: true,
         ...(targetProjectId ? { OR: [{ projectId: null }, { projectId: targetProjectId }] } : { projectId: null }),
       },
     });
@@ -625,6 +649,7 @@ router.post(
               taxableAmount: calc.taxableAmount,
               gstAmount: calc.gstAmount,
               totalCost: calc.taxableAmount,
+              vendorId: vendor.id,
               materialCodeSnapshot: calc.material.code,
               materialNameSnapshot: calc.material.name,
               unitSnapshot: calc.material.unit,
@@ -769,9 +794,47 @@ router.post(
       res.status(403).json({ success: false, error: 'Forbidden for target project receipt.' });
       return;
     }
+    if (grn.receiptType === 'CENTRAL_WAREHOUSE' && req.auth!.role === UserRole.SITE_ENGINEER) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden: Site Engineers cannot post Central Warehouse receipts.',
+      });
+      return;
+    }
     if (grn.status !== 'DRAFT') {
       res.status(400).json({ success: false, error: `Receipt ${grn.grnNumber} is already ${grn.status}.` });
       return;
+    }
+
+    if (grn.poId && prisma.purchaseOrder?.findUnique) {
+      const linkedPo = await prisma.purchaseOrder.findUnique({
+        where: { id: grn.poId },
+        include: {
+          items: true,
+          grns: { where: { status: 'POSTED' }, include: { items: true } },
+        },
+      });
+      if (linkedPo) {
+        const priorAccepted = new Map<string, number>();
+        for (const g of linkedPo.grns || []) {
+          for (const gi of g.items) {
+            priorAccepted.set(gi.materialId, (priorAccepted.get(gi.materialId) || 0) + Number(gi.acceptedQty));
+          }
+        }
+        for (const item of grn.items) {
+          const pi = linkedPo.items?.find((p) => p.materialId === item.materialId);
+          if (pi) {
+            const nextTotal = (priorAccepted.get(item.materialId) || 0) + Number(item.acceptedQty);
+            if (nextTotal > Number(pi.orderedQty) + 0.001) {
+              res.status(400).json({
+                success: false,
+                error: `Over-receipt blocked on draft post: total accepted (${nextTotal}) exceeds PO ordered (${Number(pi.orderedQty)}).`,
+              });
+              return;
+            }
+          }
+        }
+      }
     }
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -801,6 +864,7 @@ router.post(
             taxableAmount: Number(item.taxableAmount),
             gstAmount: Number(item.gstAmount),
             totalCost: Number(item.taxableAmount),
+            vendorId: grn.vendorId,
             materialCodeSnapshot: item.itemCodeSnapshot || mat?.code || '',
             materialNameSnapshot: item.descriptionSnapshot || mat?.name || '',
             unitSnapshot: item.unitSnapshot || mat?.unit || '',
@@ -894,7 +958,7 @@ router.post(
       result = await prisma.$transaction(async (tx) => {
         const matIds = Array.from(new Set(body.items.map((i) => i.materialId)));
         const materials = await tx.material.findMany({
-          where: { id: { in: matIds }, projectId: null },
+          where: { id: { in: matIds }, projectId: null, isActive: true },
           include: { stockLedger: true },
         });
         const matMap = new Map(materials.map((m) => [m.id, m]));
@@ -980,6 +1044,16 @@ router.post(
   validate({ body: transferSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof transferSchema>;
+    if (
+      (body.transferType === 'WAREHOUSE_TO_WAREHOUSE' || body.transferType === 'WAREHOUSE_TO_PROJECT') &&
+      req.auth!.role === UserRole.SITE_ENGINEER
+    ) {
+      res.status(403).json({
+        success: false,
+        error: 'Forbidden: Site Engineers cannot initiate central warehouse stock transfers.',
+      });
+      return;
+    }
     if (body.fromProjectId && !(await userHasProjectAccess(req.auth!.userId, req.auth!.role, body.fromProjectId))) {
       res.status(403).json({ success: false, error: 'Forbidden for source project.' });
       return;
@@ -1163,8 +1237,12 @@ router.post(
   validate({ body: poolReconcileSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof poolReconcileSchema>;
+    if (req.auth!.role === UserRole.SITE_ENGINEER) {
+      res.status(403).json({ success: false, error: 'Forbidden: Site Engineers cannot reconcile central stock.' });
+      return;
+    }
     const material = await prisma.material.findFirst({
-      where: { id: body.materialId, projectId: null },
+      where: { id: body.materialId, projectId: null, isActive: true },
       include: { stockLedger: true },
     });
     if (!material) {
@@ -1497,9 +1575,10 @@ router.get(
   '/equipment',
   authenticate,
   authorize(PERMISSIONS.FLEET_READ),
-  async (_req, res) => {
+  async (req, res) => {
+    const activeOnly = req.query.activeOnly !== 'false';
     const items = await prisma.equipment.findMany({
-      where: { projectId: null },
+      where: { projectId: null, ...(activeOnly ? { isActive: true } : {}) },
       orderBy: { assetCode: 'asc' },
       include: {
         assignments: {
@@ -1550,8 +1629,8 @@ router.get(
     });
 
     const redact = isStorekeeperFinancialRedacted(
-      _req.auth!.role,
-      await canViewInventoryValuation(_req.auth!.role)
+      req.auth!.role,
+      await canViewInventoryValuation(req.auth!.role)
     );
     const unallocatedCount = totalCount - allocatedCount;
     const inactiveCount = items.filter(
@@ -1657,6 +1736,10 @@ router.post(
     });
     if (!eq) {
       res.status(404).json({ success: false, error: 'Equipment not found.' });
+      return;
+    }
+    if (eq.isActive === false) {
+      res.status(400).json({ success: false, error: `Asset ${eq.assetCode} is deactivated and cannot be allocated.` });
       return;
     }
     if (eq.projectId !== null && eq.projectId !== undefined) {
@@ -2037,7 +2120,10 @@ router.patch(
   async (req, res) => {
     const equipmentId = req.params.equipmentId;
     const nextStatus = req.body.status as EquipmentStatus;
-    const eq = await prisma.equipment.findUnique({ where: { id: equipmentId } });
+    const eq = await prisma.equipment.findUnique({
+      where: { id: equipmentId },
+      include: { assignments: { where: { status: 'ACTIVE' } } },
+    });
     if (!eq) {
       res.status(404).json({ success: false, error: 'Equipment not found.' });
       return;
@@ -2047,6 +2133,13 @@ router.patch(
       if (!hasAccess) {
         res.status(403).json({ success: false, error: 'Forbidden for target project equipment.' });
         return;
+      }
+    } else if (eq.assignments?.length) {
+      for (const a of eq.assignments) {
+        if (!(await userHasProjectAccess(req.auth!.userId, req.auth!.role, a.projectId))) {
+          res.status(403).json({ success: false, error: 'Forbidden: asset is actively allocated to another project.' });
+          return;
+        }
       }
     }
 
@@ -2090,6 +2183,7 @@ router.get(
     const workers = await prisma.worker.findMany({
       orderBy: { employeeCode: 'asc' },
       include: {
+        vendor: { select: { id: true, name: true, vendorType: true } },
         allocations: {
           where: { status: 'ACTIVE' },
           include: { project: { select: { id: true, code: true, name: true } } },
@@ -2115,6 +2209,7 @@ router.post(
         skill: body.skill,
         dailyWageRate: body.dailyWageRate,
         phone: body.phone || null,
+        vendorId: body.vendorId || null,
         organizationId: req.auth!.organizationId,
       },
     });

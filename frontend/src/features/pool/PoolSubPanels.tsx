@@ -147,11 +147,11 @@ export function PoolTransfersPanel({
     try {
       await api.post('/pool/materials/transfer', {
         materialId: txForm.materialId,
-        direction: txForm.direction,
+        transferType: txForm.direction,
         fromProjectId: txForm.direction.startsWith('PROJECT') ? txForm.fromProjectId : null,
         toProjectId: txForm.direction.endsWith('PROJECT') ? txForm.toProjectId : null,
-        fromWarehouseId: txForm.fromWarehouseId || null,
-        toWarehouseId: txForm.toWarehouseId || null,
+        sourceWarehouseId: txForm.fromWarehouseId || null,
+        destinationWarehouseId: txForm.toWarehouseId || null,
         quantity: Number(txForm.quantity),
         condition: txForm.condition,
         voucherNumber: txForm.voucherNumber || null,

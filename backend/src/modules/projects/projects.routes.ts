@@ -10,6 +10,32 @@ import { PERMISSIONS } from '../auth/permissions';
 
 const router = Router();
 
+const emptyToNull = (val: unknown) => {
+  if (typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  return trimmed === '' ? null : trimmed;
+};
+
+const optionalTrimmedString = (max: number) =>
+  z.preprocess(emptyToNull, z.string().max(max).nullable().optional());
+
+const optionalPhoneString = z.preprocess(
+  emptyToNull,
+  z
+    .string()
+    .max(30)
+    .refine((v) => /^[+\d\s()-]{6,20}$/.test(v), 'Enter a valid mobile / phone number')
+    .nullable()
+    .optional()
+);
+
+const optionalEmailString = z.preprocess(
+  emptyToNull,
+  z.string().max(150).email('Enter a valid email address').nullable().optional()
+);
+
+const optionalDateString = z.preprocess(emptyToNull, z.string().nullable().optional());
+
 const billingConfigSchema = z.object({
   taxMode: z.nativeEnum(TaxMode).default(TaxMode.INTRA_STATE),
   sgstPct: z.coerce.number().min(0).max(28).default(9),
@@ -24,24 +50,28 @@ const billingConfigSchema = z.object({
 });
 
 const createProjectSchema = z.object({
-  code: z.string().min(2).max(60),
-  name: z.string().min(3).max(300),
+  code: z.string().trim().min(2).max(60),
+  name: z.string().trim().min(3).max(300),
   projectType: z.nativeEnum(ProjectType).default(ProjectType.ROADS),
-  location: z.string().max(200).optional().nullable(),
-  clientName: z.string().max(200).optional().nullable(),
-  workOrderNumber: z.string().max(100).optional().nullable(),
-  workOrderDate: z.string().optional().nullable(),
+  location: optionalTrimmedString(200),
+  clientName: optionalTrimmedString(200),
+  contractNumber: optionalTrimmedString(100),
+  projectLead: optionalTrimmedString(150),
+  contactMobile: optionalPhoneString,
+  contactEmail: optionalEmailString,
+  workOrderNumber: optionalTrimmedString(100),
+  workOrderDate: optionalDateString,
   contractValue: z.coerce.number().min(0),
   plannedProfit: z.coerce.number().min(0),
-  startDate: z.string().optional().nullable(),
-  endDate: z.string().optional().nullable(),
+  startDate: optionalDateString,
+  endDate: optionalDateString,
   status: z.nativeEnum(ProjectStatus).default(ProjectStatus.PLANNED),
-  description: z.string().max(2000).optional().nullable(),
+  description: optionalTrimmedString(2000),
   contractorOrgId: z.string().uuid().optional().nullable(),
   billingConfig: billingConfigSchema.optional(),
 });
 
-const updateProjectSchema = createProjectSchema.partial().omit({ code: true });
+const updateProjectSchema = createProjectSchema.partial();
 
 const addMemberSchema = z.object({
   userId: z.string().uuid(),
@@ -68,6 +98,11 @@ router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, r
     orderBy: { createdAt: 'desc' },
     include: {
       billingConfig: true,
+      contracts: {
+        where: { contractType: ContractType.MAIN },
+        take: 1,
+        select: { contractNumber: true },
+      },
       _count: {
         select: {
           boqItems: true,
@@ -99,6 +134,13 @@ router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, r
       projectType: p.projectType,
       location: p.location,
       clientName: p.clientName,
+      contractNumber: p.contractNumber ?? p.workOrderNumber ?? p.contracts?.[0]?.contractNumber ?? null,
+      projectLead: p.projectLead ?? null,
+      contactMobile: p.contactMobile ?? null,
+      contactEmail: p.contactEmail ?? null,
+      workOrderNumber: p.workOrderNumber ?? null,
+      workOrderDate: p.workOrderDate ?? null,
+      description: p.description ?? null,
       contractValue: Number(p.contractValue),
       plannedProfit: Number(p.plannedProfit),
       plannedBudget,
@@ -141,6 +183,7 @@ router.post(
     }
 
     const plannedBudget = Math.round((body.contractValue - body.plannedProfit) * 100) / 100;
+    const effectiveContractNumber = body.contractNumber ?? body.workOrderNumber ?? null;
 
     const project = await prisma.$transaction(async (tx) => {
       const created = await tx.project.create({
@@ -150,7 +193,11 @@ router.post(
           projectType: body.projectType,
           location: body.location ?? null,
           clientName: body.clientName ?? null,
-          workOrderNumber: body.workOrderNumber ?? null,
+          contractNumber: effectiveContractNumber,
+          projectLead: body.projectLead ?? null,
+          contactMobile: body.contactMobile ?? null,
+          contactEmail: body.contactEmail ?? null,
+          workOrderNumber: body.workOrderNumber ?? effectiveContractNumber,
           workOrderDate: body.workOrderDate ? new Date(body.workOrderDate) : null,
           contractValue: body.contractValue,
           plannedProfit: body.plannedProfit,
@@ -179,7 +226,7 @@ router.post(
           projectId: created.id,
           organizationId: orgId,
           contractType: ContractType.MAIN,
-          contractNumber: body.workOrderNumber ?? null,
+          contractNumber: effectiveContractNumber,
           contractValue: body.contractValue,
           startDate: created.startDate,
           endDate: created.endDate,
@@ -255,6 +302,17 @@ router.put(
     }
 
     const body = req.body as z.infer<typeof updateProjectSchema>;
+    if (body.code && body.code !== existing.code) {
+      const duplicate = await prisma.project.findFirst({
+        where: { code: body.code, id: { not: existing.id } },
+        select: { id: true },
+      });
+      if (duplicate) {
+        res.status(409).json({ success: false, error: 'Project code already exists' });
+        return;
+      }
+    }
+
     const contractValue = body.contractValue ?? Number(existing.contractValue);
     const plannedProfit = body.plannedProfit ?? Number(existing.plannedProfit);
     if (plannedProfit > contractValue) {
@@ -262,36 +320,83 @@ router.put(
       return;
     }
 
-    const updated = await prisma.project.update({
-      where: { id: existing.id },
-      data: {
-        name: body.name,
-        projectType: body.projectType,
-        location: body.location,
-        clientName: body.clientName,
-        workOrderNumber: body.workOrderNumber,
-        workOrderDate: body.workOrderDate ? new Date(body.workOrderDate) : undefined,
-        contractValue,
-        plannedProfit,
-        plannedBudget: Math.round((contractValue - plannedProfit) * 100) / 100,
-        startDate: body.startDate ? new Date(body.startDate) : undefined,
-        endDate: body.endDate ? new Date(body.endDate) : undefined,
-        status: body.status,
-        description: body.description,
-      },
-      include: { billingConfig: true },
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      if (body.billingConfig) {
+        await tx.projectBillingConfig.upsert({
+          where: { projectId: existing.id },
+          update: body.billingConfig,
+          create: { projectId: existing.id, ...body.billingConfig },
+        });
+      }
 
-    await recordAuditLog({
-      actorId: req.auth!.userId,
-      actorRole: req.auth!.role,
-      action: 'PROJECT_UPDATED',
-      resourceType: 'Project',
-      resourceId: updated.id,
-      projectId: updated.id,
-      beforeState: existing,
-      afterState: updated,
-      req,
+      const saved = await tx.project.update({
+        where: { id: existing.id },
+        data: {
+          ...(body.code !== undefined ? { code: body.code } : {}),
+          name: body.name,
+          projectType: body.projectType,
+          location: body.location,
+          clientName: body.clientName,
+          contractNumber: body.contractNumber,
+          projectLead: body.projectLead,
+          contactMobile: body.contactMobile,
+          contactEmail: body.contactEmail,
+          workOrderNumber: body.workOrderNumber !== undefined ? body.workOrderNumber : body.contractNumber,
+          workOrderDate:
+            body.workOrderDate !== undefined
+              ? body.workOrderDate
+                ? new Date(body.workOrderDate)
+                : null
+              : undefined,
+          contractValue,
+          plannedProfit,
+          plannedBudget: Math.round((contractValue - plannedProfit) * 100) / 100,
+          startDate:
+            body.startDate !== undefined
+              ? body.startDate
+                ? new Date(body.startDate)
+                : null
+              : undefined,
+          endDate:
+            body.endDate !== undefined
+              ? body.endDate
+                ? new Date(body.endDate)
+                : null
+              : undefined,
+          status: body.status,
+          description: body.description,
+        },
+        include: { billingConfig: true },
+      });
+
+      await tx.projectContract.updateMany({
+        where: { projectId: existing.id, contractType: ContractType.MAIN },
+        data: {
+          ...(body.contractNumber !== undefined ? { contractNumber: body.contractNumber } : {}),
+          contractValue,
+          ...(body.startDate !== undefined
+            ? { startDate: body.startDate ? new Date(body.startDate) : null }
+            : {}),
+          ...(body.endDate !== undefined
+            ? { endDate: body.endDate ? new Date(body.endDate) : null }
+            : {}),
+        },
+      });
+
+      await recordAuditLog({
+        actorId: req.auth!.userId,
+        actorRole: req.auth!.role,
+        action: 'PROJECT_UPDATED',
+        resourceType: 'Project',
+        resourceId: saved.id,
+        projectId: saved.id,
+        beforeState: existing,
+        afterState: saved,
+        req,
+        tx,
+      });
+
+      return saved;
     });
 
     res.json({ success: true, data: updated });

@@ -30,13 +30,17 @@ const createEquipmentSchema = z.object({
   capacity: z.string().max(80).optional().nullable(),
   ownership: z.enum(['OWNED', 'RENTED']).default('OWNED'),
   hourlyRate: z.coerce.number().min(0).default(0),
+  rentalRateUnit: z.enum(['HOUR', 'DAY', 'MONTH']).optional().nullable(),
+  dailyRate: z.coerce.number().min(0).optional().nullable(),
+  rentalStartDate: z.string().optional().nullable(),
+  rentalEndDate: z.string().optional().nullable(),
   purchaseDate: z.string().optional().nullable(),
   purchaseValue: z.coerce.number().min(0).optional().nullable(),
   vendorId: z.string().uuid().optional().nullable(),
   gstRate: z.coerce.number().min(0).max(100).optional().nullable(),
   warrantyExpiry: z.string().optional().nullable(),
   insuranceExpiry: z.string().optional().nullable(),
-  meterType: z.enum(['HOURS', 'KM']).default('HOURS'),
+  meterType: z.enum(['HOURS', 'KM', 'DAYS']).default('HOURS'),
   serviceIntervalHours: z.coerce.number().positive().default(250),
   currentMeterHours: z.coerce.number().min(0).default(0),
   remarks: z.string().max(500).optional().nullable(),
@@ -112,8 +116,10 @@ router.get(
   requireProjectScope('projectId'),
   async (req, res) => {
     const projectId = req.params.projectId;
+    const activeOnly = req.query.activeOnly !== 'false';
     const equipment = await prisma.equipment.findMany({
       where: {
+        ...(activeOnly ? { isActive: true } : {}),
         OR: [
           { projectId },
           { assignments: { some: { projectId, status: 'ACTIVE' } } },
@@ -227,6 +233,10 @@ router.post(
         capacity: body.capacity || null,
         ownership: body.ownership as OwnershipType,
         hourlyRate: body.hourlyRate,
+        rentalRateUnit: body.rentalRateUnit || 'HOURLY',
+        dailyRate: body.dailyRate ?? 0,
+        rentalStartDate: body.rentalStartDate ? new Date(body.rentalStartDate) : null,
+        rentalEndDate: body.rentalEndDate ? new Date(body.rentalEndDate) : null,
         purchaseDate: body.purchaseDate ? new Date(body.purchaseDate) : null,
         purchaseValue: body.purchaseValue ?? 0,
         vendorId: body.vendorId || null,
@@ -279,6 +289,10 @@ router.post(
     });
     if (!eq) {
       res.status(404).json({ success: false, error: 'Equipment not found in project.' });
+      return;
+    }
+    if (eq.isActive === false) {
+      res.status(400).json({ success: false, error: `Asset ${eq.assetCode} is deactivated and cannot be assigned.` });
       return;
     }
     if (
@@ -417,6 +431,10 @@ router.post(
     });
     if (!eq) {
       res.status(404).json({ success: false, error: 'Equipment not found in project.' });
+      return;
+    }
+    if (eq.isActive === false) {
+      res.status(400).json({ success: false, error: `Asset ${eq.assetCode} is deactivated.` });
       return;
     }
     if (eq.status === EquipmentStatus.MAINTENANCE || eq.status === EquipmentStatus.RETIRED) {
@@ -562,15 +580,42 @@ router.post(
       }
     }
 
+    const boqCheck = await validateBoqItemsInProject(
+      projectId,
+      body.items.map((i) => i.boqItemId).filter(Boolean) as string[]
+    );
+    if (!boqCheck.valid) {
+      res.status(400).json({ success: false, error: boqCheck.error });
+      return;
+    }
+
+    const syncIds = body.items.map((i) => i.clientSyncId).filter(Boolean) as string[];
+    const existingSyncMap = new Map<string, any>();
+    if (syncIds.length > 0 && prisma.equipmentLog.findMany) {
+      const existingLogs = await prisma.equipmentLog.findMany({
+        where: { clientSyncId: { in: syncIds } },
+      });
+      for (const ex of existingLogs) {
+        if (ex.clientSyncId) {
+          if (isDifferentProjectRecord(ex.projectId, projectId)) {
+            sendClientSyncProjectConflict(res);
+            return;
+          }
+          existingSyncMap.set(ex.clientSyncId, ex);
+        }
+      }
+    }
+
     const eqIds = Array.from(new Set(body.items.map((i) => i.equipmentId)));
     const foundEq = await prisma.equipment.findMany({
       where: {
         id: { in: eqIds },
+        isActive: true,
         OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
       },
     });
     if (foundEq.length !== eqIds.length) {
-      res.status(400).json({ success: false, error: 'One or more assets are not assigned to this project.' });
+      res.status(400).json({ success: false, error: 'One or more assets are not assigned to this project or inactive.' });
       return;
     }
     const eqMap = new Map(foundEq.map((e) => [e.id, e]));
@@ -584,6 +629,10 @@ router.post(
     const created = await prisma.$transaction(async (tx) => {
       const logs = [];
       for (const row of body.items) {
+        if (row.clientSyncId && existingSyncMap.has(row.clientSyncId)) {
+          logs.push(existingSyncMap.get(row.clientSyncId));
+          continue;
+        }
         const eq = eqMap.get(row.equipmentId)!;
         const rentalOrOpCost =
           row.rentalOrOpCost ?? Math.round(row.productiveHours * Number(eq.hourlyRate) * 100) / 100;

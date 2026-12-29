@@ -16,6 +16,7 @@
   "nav": {
     "projects": "திட்டங்கள்",
     "companyPool": "நிறுவன பொது இருப்பு",
+    "masterData": "அடிப்படை தரவு",
     "boq": "BOQ",
     "siteReports": "தினசரி அறிக்கை",
     "measurements": "அளவீட்டு புத்தகம்",
@@ -45,9 +46,15 @@
   "projects": {
     "title": "திட்டங்கள்",
     "newProject": "புதிய திட்டம்",
+    "editProject": "திட்டத்தைத் திருத்து",
     "code": "திட்ட குறியீடு",
     "name": "திட்ட பெயர்",
     "type": "திட்ட வகை",
+    "contractNumber": "ஒப்பந்த எண்",
+    "projectLead": "திட்டத் தலைவர்",
+    "contactMobile": "தொடர்பு கைபேசி எண்",
+    "contactEmail": "மின்னஞ்சல் முகவரி",
+    "status": "திட்ட நிலை",
     "contractValue": "ஒப்பந்த மதிப்பு (₹)",
     "plannedProfit": "திட்டமிட்ட லாபம் (₹)",
     "plannedBudget": "திட்டமிட்ட பட்ஜெட் (₹)",
@@ -128,11 +135,16 @@
   "inventory": {
     "title": "பொருள் இருப்பு & கொள்முதல்",
     "dashboardTab": "இருப்பு முகப்பு",
-    "stockBalance": "இருப்பு & வழங்கல்",
-    "poGrn": "கொள்முதல் ஆணை & GRN",
-    "vendorsLedger": "விற்பனையாளர்கள் & பேரேடு",
+    "materialsInventoryTab": "பொருள் இருப்பு",
+    "machineryInventoryTab": "இயந்திர இருப்பு",
+    "procurementTab": "கொள்முதல்",
+    "stockMovementTab": "பொருள் நகர்வு",
+    "projectAllocationTab": "திட்ட ஒதுக்கீடு",
+    "stockBalance": "பொருள் இருப்பு",
+    "poGrn": "கொள்முதல் (PR / PO / GRN)",
+    "vendorsLedger": "சப்ளையர்கள் & பேரேடு",
     "mastersTab": "அடிப்படை தரவு",
-    "reportsTab": "அறிக்கைகள் & மதிப்பீடு",
+    "reportsTab": "இருப்பு அறிக்கைகள்",
     "materialsIn": "பொருள் வரவு (IN)",
     "materialsOut": "பொருள் வழங்கல் (OUT)",
     "transfers": "பொருள் இடமாற்றம்",
@@ -167,6 +179,10 @@
   "workspace": {
     "activeProject": "செயலில் உள்ள திட்டம்",
     "noProjectSelected": "திட்டத்தைத் தேர்ந்தெடுக்கவும்"
+  },
+  "masters": {
+    "title": "நிறுவன அடிப்படை தரவு",
+    "subtitle": "அலகுகள், வகைகள், GST, கிடங்குகள், பொருள்கள், சப்ளையர் இணைப்பு & இயந்திரங்களின் மையப் பட்டியல்"
   },
   "fleet": {
     "title": "இயந்திரம், வாகனம் & பராமரிப்பு",

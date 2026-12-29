@@ -16,6 +16,7 @@
   "nav": {
     "projects": "Projects",
     "companyPool": "Company Pool",
+    "masterData": "Master Data",
     "boq": "BOQ",
     "siteReports": "Site Reports",
     "measurements": "Measurements",
@@ -45,9 +46,15 @@
   "projects": {
     "title": "Projects",
     "newProject": "New Project",
+    "editProject": "Edit Project",
     "code": "Project Code",
     "name": "Project Name",
     "type": "Project Type",
+    "contractNumber": "Contract Number",
+    "projectLead": "Project Lead",
+    "contactMobile": "Contact Mobile Number",
+    "contactEmail": "Email id",
+    "status": "Project Status",
     "contractValue": "Contract Value (INR)",
     "plannedProfit": "Planned Profit (INR)",
     "plannedBudget": "Planned Budget (INR)",
@@ -128,11 +135,16 @@
   "inventory": {
     "title": "Inventory & Procurement",
     "dashboardTab": "Inventory Dashboard",
-    "stockBalance": "Stock & Issues",
-    "poGrn": "Purchase Orders & GRN",
-    "vendorsLedger": "Vendors & Ledger",
+    "materialsInventoryTab": "Materials Inventory",
+    "machineryInventoryTab": "Machinery Inventory",
+    "procurementTab": "Procurement",
+    "stockMovementTab": "Stock Movement",
+    "projectAllocationTab": "Project Allocation",
+    "stockBalance": "Materials Inventory",
+    "poGrn": "Procurement (PR / PO / GRN)",
+    "vendorsLedger": "Suppliers & Ledger",
     "mastersTab": "Master Data",
-    "reportsTab": "Reports & Valuation",
+    "reportsTab": "Inventory Reports",
     "materialsIn": "Materials IN",
     "materialsOut": "Materials OUT",
     "transfers": "Material Transfers",
@@ -167,6 +179,10 @@
   "workspace": {
     "activeProject": "Active Project",
     "noProjectSelected": "All Projects / Select Workspace"
+  },
+  "masters": {
+    "title": "Global Master Data",
+    "subtitle": "Central company-level catalog for Units, Categories, GST, Warehouses, Materials, Material–Supplier Mappings, Suppliers & Machinery"
   },
   "fleet": {
     "title": "Fleet, Machinery & Maintenance",

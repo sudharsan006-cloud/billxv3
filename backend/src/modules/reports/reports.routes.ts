@@ -83,6 +83,12 @@ async function buildProjectSummary(projectId: string) {
           code: project.code,
           name: project.name,
           projectType: project.projectType,
+          location: project.location,
+          clientName: project.clientName,
+          contractNumber: project.contractNumber ?? project.workOrderNumber ?? null,
+          projectLead: project.projectLead ?? null,
+          contactMobile: project.contactMobile ?? null,
+          contactEmail: project.contactEmail ?? null,
           contractValue: Number(project.contractValue),
           plannedBudget,
         }

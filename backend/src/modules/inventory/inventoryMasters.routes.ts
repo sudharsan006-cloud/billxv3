@@ -1,17 +1,35 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { OwnershipType, StockMovementType } from '@prisma/client';
+import { OwnershipType, StockMovementType, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, userHasProjectAccess } from '../../middleware/rbac';
+import { authorize, authorizeAny, userHasProjectAccess } from '../../middleware/rbac';
 import { validateBoqItemsInProject } from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
-import { computeCompanyPoolSummary, computeProjectPoolMaterialSummary, computeStockSummary } from './inventoryLedger';
+import {
+  computeCompanyPoolSummary,
+  computeProjectPoolMaterialSummary,
+  computeStockSummary,
+  computeWarehouseStock,
+} from './inventoryLedger';
 import { canViewInventoryValuation, isStorekeeperFinancialRedacted } from './inventoryPermissions';
 
 const router = Router();
+
+async function getScopedOrNullWhere(req: { auth?: { userId: string; role: UserRole } }, projectId?: string) {
+  if (projectId) return { OR: [{ projectId: null }, { projectId }] };
+  if (!req.auth || req.auth.role === UserRole.ADMIN || req.auth.role === UserRole.STOREKEEPER) {
+    return {};
+  }
+  const memberships = (await prisma.projectMember.findMany({
+    where: { userId: req.auth.userId },
+    select: { projectId: true },
+  })) || [];
+  const pids = memberships.map((m) => m.projectId);
+  return { OR: [{ projectId: null }, ...(pids.length > 0 ? [{ projectId: { in: pids } }] : [])] };
+}
 
 const uomSchema = z.object({
   code: z.string().min(1).max(30),
@@ -42,10 +60,13 @@ const warehouseSchema = z.object({
   code: z.string().min(2).max(50),
   name: z.string().min(2).max(160),
   nameTa: z.string().max(160).optional().nullable(),
-  locationType: z.enum(['CENTRAL', 'SITE_STORE']).default('CENTRAL'),
+  locationType: z.string().min(2).max(50).default('CENTRAL'),
   address: z.string().max(400).optional().nullable(),
+  addressLine1: z.string().max(200).optional().nullable(),
   city: z.string().max(100).optional().nullable(),
+  district: z.string().max(100).optional().nullable(),
   state: z.string().max(100).optional().nullable(),
+  pinCode: z.string().max(20).optional().nullable(),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -57,12 +78,25 @@ const masterVendorSchema = z.object({
   panNumber: z.string().max(20).optional().nullable(),
   contactPerson: z.string().max(150).optional().nullable(),
   phone: z.string().max(20).optional().nullable(),
+  alternatePhone: z.string().max(20).optional().nullable(),
   email: z.string().email().optional().or(z.literal('')).nullable(),
   address: z.string().max(500).optional().nullable(),
+  addressLine1: z.string().max(250).optional().nullable(),
+  addressLine2: z.string().max(250).optional().nullable(),
+  city: z.string().max(100).optional().nullable(),
+  district: z.string().max(100).optional().nullable(),
   state: z.string().max(100).optional().nullable(),
+  pinCode: z.string().max(20).optional().nullable(),
   stateCode: z.string().max(10).optional().nullable(),
   vendorType: z.string().max(60).optional().nullable(),
   paymentTerms: z.string().max(120).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+  manpowerCategory: z.string().max(100).optional().nullable(),
+  skillTier: z.string().max(50).optional().nullable(),
+  workerType: z.string().max(100).optional().nullable(),
+  availableWorkforce: z.coerce.number().int().min(0).optional().nullable(),
+  defaultDailyRate: z.coerce.number().min(0).optional().nullable(),
+  serviceLocation: z.string().max(200).optional().nullable(),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -76,6 +110,7 @@ const masterMaterialSchema = z.object({
   aliases: z.string().max(300).optional().nullable(),
   unit: z.string().min(1).max(20),
   standardRate: z.coerce.number().min(0).default(0),
+  gstSlabId: z.string().uuid().optional().nullable(),
   defaultGstRate: z.coerce.number().min(0).max(100).default(18),
   hsnCode: z.string().max(20).optional().nullable(),
   reorderLevel: z.coerce.number().min(0).default(0),
@@ -88,8 +123,10 @@ const masterMaterialSchema = z.object({
 const mappingSchema = z.object({
   materialId: z.string().uuid(),
   vendorId: z.string().uuid(),
+  vendorMaterialCode: z.string().max(60).optional().nullable(),
   preferredRate: z.coerce.number().min(0).optional().nullable(),
   leadTimeDays: z.coerce.number().int().min(0).optional().nullable(),
+  minOrderQty: z.coerce.number().min(0).optional().nullable(),
   isPreferred: z.boolean().optional().default(true),
   isActive: z.boolean().optional().default(true),
   notes: z.string().max(400).optional().nullable(),
@@ -113,9 +150,14 @@ const masterEquipmentSchema = z.object({
   purchaseValue: z.coerce.number().min(0).default(0),
   gstRate: z.coerce.number().min(0).max(100).default(18),
   hourlyRate: z.coerce.number().min(0).default(0),
+  rentalRateUnit: z.enum(['HOUR', 'DAY', 'MONTH']).optional().nullable(),
+  dailyRate: z.coerce.number().min(0).optional().nullable(),
+  rentalStartDate: z.string().optional().nullable(),
+  rentalEndDate: z.string().optional().nullable(),
   meterType: z.enum(['HOURS', 'KM', 'DAYS']).default('HOURS'),
   serviceIntervalHours: z.coerce.number().positive().default(250),
   currentMeterHours: z.coerce.number().min(0).default(0),
+  status: z.enum(['ACTIVE', 'MAINTENANCE', 'IDLE', 'RETIRED']).optional(),
   warrantyExpiry: z.string().optional().nullable(),
   insuranceExpiry: z.string().optional().nullable(),
   remarks: z.string().max(600).optional().nullable(),
@@ -131,7 +173,7 @@ async function assertProjectScopeIfSet(userId: string, role: any, projectId: str
 // UNITS OF MEASUREMENT, CATEGORIES, GST SLABS, WAREHOUSES
 // ============================================================
 
-router.get('/units', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
+router.get('/units', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const activeOnly = req.query.activeOnly !== 'false';
   const rows = await prisma.unitOfMeasurement.findMany({
     where: activeOnly ? { isActive: true } : undefined,
@@ -143,7 +185,7 @@ router.get('/units', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async 
 router.post(
   '/units',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: uomSchema }),
   async (req, res) => {
     const code = req.body.code.trim().toUpperCase();
@@ -162,7 +204,7 @@ router.post(
 router.patch(
   '/units/:id',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: uomSchema.partial() }),
   async (req, res) => {
     const updated = await prisma.unitOfMeasurement.update({
@@ -179,7 +221,7 @@ router.patch(
   }
 );
 
-router.get('/categories', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
+router.get('/categories', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const activeOnly = req.query.activeOnly !== 'false';
   const rows = await prisma.materialCategory.findMany({
     where: activeOnly ? { isActive: true } : undefined,
@@ -191,7 +233,7 @@ router.get('/categories', authenticate, authorize(PERMISSIONS.INVENTORY_READ), a
 router.post(
   '/categories',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: categorySchema }),
   async (req, res) => {
     const code = req.body.code.trim().toUpperCase();
@@ -213,7 +255,7 @@ router.post(
 router.patch(
   '/categories/:id',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: categorySchema.partial() }),
   async (req, res) => {
     const updated = await prisma.materialCategory.update({
@@ -230,7 +272,7 @@ router.patch(
   }
 );
 
-router.get('/gst-slabs', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
+router.get('/gst-slabs', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const activeOnly = req.query.activeOnly !== 'false';
   const rows = await prisma.gstSlab.findMany({
     where: activeOnly ? { isActive: true } : undefined,
@@ -242,28 +284,66 @@ router.get('/gst-slabs', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
 router.post(
   '/gst-slabs',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: gstSlabSchema }),
   async (req, res) => {
     const gstPct = Number(req.body.gstPct);
     const half = Math.round((gstPct / 2) * 100) / 100;
-    const created = await prisma.gstSlab.create({
-      data: {
-        name: req.body.name.trim(),
-        hsnSacCode: req.body.hsnSacCode || null,
-        gstPct,
-        cgstPct: half,
-        sgstPct: half,
-        igstPct: gstPct,
-        isDefault: Boolean(req.body.isDefault),
-        isActive: req.body.isActive ?? true,
-      },
+    const isDefault = Boolean(req.body.isDefault);
+    const created = await prisma.$transaction(async (tx) => {
+      if (isDefault && tx.gstSlab.updateMany) {
+        await tx.gstSlab.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
+      }
+      return tx.gstSlab.create({
+        data: {
+          name: req.body.name.trim(),
+          hsnSacCode: req.body.hsnSacCode || null,
+          gstPct,
+          cgstPct: half,
+          sgstPct: half,
+          igstPct: gstPct,
+          isDefault,
+          isActive: req.body.isActive ?? true,
+        },
+      });
     });
     res.status(201).json({ success: true, data: created });
   }
 );
 
-router.get('/warehouses', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
+router.patch(
+  '/gst-slabs/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  validate({ body: gstSlabSchema.partial() }),
+  async (req, res) => {
+    const existing = await prisma.gstSlab.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'GST slab not found.' });
+      return;
+    }
+    const updated = await prisma.$transaction(async (tx) => {
+      if (req.body.isDefault === true && tx.gstSlab.updateMany) {
+        await tx.gstSlab.updateMany({ where: { isDefault: true, id: { not: existing.id } }, data: { isDefault: false } });
+      }
+      const nextPct = req.body.gstPct !== undefined ? Number(req.body.gstPct) : undefined;
+      const half = nextPct !== undefined ? Math.round((nextPct / 2) * 100) / 100 : undefined;
+      return tx.gstSlab.update({
+        where: { id: existing.id },
+        data: {
+          ...(req.body.name !== undefined ? { name: req.body.name.trim() } : {}),
+          ...(req.body.hsnSacCode !== undefined ? { hsnSacCode: req.body.hsnSacCode } : {}),
+          ...(nextPct !== undefined ? { gstPct: nextPct, cgstPct: half, sgstPct: half, igstPct: nextPct } : {}),
+          ...(req.body.isDefault !== undefined ? { isDefault: req.body.isDefault } : {}),
+          ...(req.body.isActive !== undefined ? { isActive: req.body.isActive } : {}),
+        },
+      });
+    });
+    res.json({ success: true, data: updated });
+  }
+);
+
+router.get('/warehouses', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
   const locationType = typeof req.query.locationType === 'string' && req.query.locationType ? req.query.locationType : undefined;
   const activeOnly = req.query.activeOnly !== 'false';
@@ -273,11 +353,12 @@ router.get('/warehouses', authenticate, authorize(PERMISSIONS.INVENTORY_READ), a
     return;
   }
 
+  const scopeWhere = await getScopedOrNullWhere(req, projectId);
   const rows = await prisma.warehouseLocation.findMany({
     where: {
       ...(activeOnly ? { isActive: true } : {}),
       ...(locationType ? { locationType } : {}),
-      ...(projectId ? { OR: [{ projectId: null }, { projectId }] } : {}),
+      ...scopeWhere,
     },
     include: { project: { select: { id: true, code: true, name: true } } },
     orderBy: [{ locationType: 'asc' }, { name: 'asc' }],
@@ -288,7 +369,7 @@ router.get('/warehouses', authenticate, authorize(PERMISSIONS.INVENTORY_READ), a
 router.post(
   '/warehouses',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: warehouseSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof warehouseSchema>;
@@ -306,7 +387,8 @@ router.post(
       data: {
         ...body,
         code,
-        projectId: body.locationType === 'CENTRAL' ? null : body.projectId || null,
+        locationType: body.locationType.trim().toUpperCase(),
+        projectId: body.locationType.toUpperCase() === 'CENTRAL' ? null : body.projectId || null,
         name: body.name.trim(),
       },
       include: { project: { select: { id: true, code: true, name: true } } },
@@ -318,7 +400,7 @@ router.post(
 router.patch(
   '/warehouses/:id',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: warehouseSchema.partial() }),
   async (req, res) => {
     const existing = await prisma.warehouseLocation.findUnique({ where: { id: req.params.id } });
@@ -335,9 +417,13 @@ router.patch(
       data: {
         ...(req.body.name !== undefined ? { name: req.body.name.trim() } : {}),
         ...(req.body.nameTa !== undefined ? { nameTa: req.body.nameTa } : {}),
+        ...(req.body.locationType !== undefined ? { locationType: req.body.locationType.trim().toUpperCase() } : {}),
         ...(req.body.address !== undefined ? { address: req.body.address } : {}),
+        ...(req.body.addressLine1 !== undefined ? { addressLine1: req.body.addressLine1 } : {}),
         ...(req.body.city !== undefined ? { city: req.body.city } : {}),
+        ...(req.body.district !== undefined ? { district: req.body.district } : {}),
         ...(req.body.state !== undefined ? { state: req.body.state } : {}),
+        ...(req.body.pinCode !== undefined ? { pinCode: req.body.pinCode } : {}),
         ...(req.body.isActive !== undefined ? { isActive: req.body.isActive } : {}),
       },
       include: { project: { select: { id: true, code: true, name: true } } },
@@ -350,65 +436,86 @@ router.patch(
 // VENDORS MASTER + SEARCH + MATERIAL-VENDOR DEPENDENT SUGGESTIONS
 // ============================================================
 
-router.get('/vendors', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
-  const materialId = typeof req.query.materialId === 'string' && req.query.materialId ? req.query.materialId : undefined;
-  const activeOnly = req.query.activeOnly !== 'false';
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+router.get(
+  '/vendors',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.SUPPLIER_READ, PERMISSIONS.INVENTORY_READ),
+  async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
+    const materialId = typeof req.query.materialId === 'string' && req.query.materialId ? req.query.materialId : undefined;
+    const vendorType = typeof req.query.vendorType === 'string' && req.query.vendorType ? req.query.vendorType : undefined;
+    const activeOnly = req.query.activeOnly !== 'false';
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
 
-  if (projectId && !(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, projectId))) {
-    res.status(403).json({ success: false, error: 'Forbidden' });
-    return;
-  }
+    if (projectId && !(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden' });
+      return;
+    }
 
-  const rows = await prisma.vendor.findMany({
-    where: {
-      ...(activeOnly ? { isActive: true } : {}),
-      ...(projectId ? { OR: [{ projectId: null }, { projectId }] } : {}),
-      ...(q
-        ? {
-            OR: [
-              { name: { contains: q, mode: 'insensitive' } },
-              { vendorCode: { contains: q, mode: 'insensitive' } },
-              { gstNumber: { contains: q, mode: 'insensitive' } },
-              { phone: { contains: q, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    },
-    include: {
-      project: { select: { id: true, code: true, name: true } },
-      materialMappings: {
-        where: { isActive: true },
-        include: { material: { select: { id: true, code: true, name: true, unit: true } } },
+    const canViewVal = await canViewInventoryValuation(req.auth!.role);
+    const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
+    const scopeWhere = await getScopedOrNullWhere(req, projectId);
+
+    const rows = await prisma.vendor.findMany({
+      where: {
+        ...(activeOnly ? { isActive: true } : {}),
+        ...(vendorType ? { vendorType: { equals: vendorType, mode: 'insensitive' } } : {}),
+        ...scopeWhere,
+        ...(q
+          ? {
+              OR: [
+                { name: { contains: q, mode: 'insensitive' } },
+                { vendorCode: { contains: q, mode: 'insensitive' } },
+                { gstNumber: { contains: q, mode: 'insensitive' } },
+                { phone: { contains: q, mode: 'insensitive' } },
+                { city: { contains: q, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
       },
-    },
-    orderBy: { name: 'asc' },
-    take: limit,
-  });
+      include: {
+        project: { select: { id: true, code: true, name: true } },
+        materialMappings: {
+          where: { isActive: true },
+          include: { material: { select: { id: true, code: true, name: true, unit: true } } },
+        },
+      },
+      orderBy: { name: 'asc' },
+      take: limit,
+    });
 
-  const enriched = rows.map((v) => {
-    const match = materialId ? v.materialMappings.find((m) => m.materialId === materialId) : undefined;
-    return {
-      ...v,
-      suppliesSelectedMaterial: Boolean(match),
-      preferredRateForMaterial: match?.preferredRate !== null && match?.preferredRate !== undefined ? Number(match.preferredRate) : null,
-      leadTimeDaysForMaterial: match?.leadTimeDays ?? null,
-    };
-  });
+    const enriched = rows.map((v) => {
+      const match = materialId ? v.materialMappings.find((m) => m.materialId === materialId) : undefined;
+      return {
+        ...v,
+        defaultDailyRate: redacted || v.defaultDailyRate === null || v.defaultDailyRate === undefined ? null : Number(v.defaultDailyRate),
+        suppliesSelectedMaterial: Boolean(match),
+        preferredRateForMaterial:
+          redacted || match?.preferredRate === null || match?.preferredRate === undefined
+            ? null
+            : Number(match.preferredRate),
+        leadTimeDaysForMaterial: match?.leadTimeDays ?? null,
+        vendorMaterialCodeForMaterial: match?.vendorMaterialCode ?? null,
+        minOrderQtyForMaterial: match?.minOrderQty !== null && match?.minOrderQty !== undefined ? Number(match.minOrderQty) : null,
+        materialMappings: redacted
+          ? v.materialMappings.map((vm) => ({ ...vm, preferredRate: null }))
+          : v.materialMappings,
+      };
+    });
 
-  if (materialId) {
-    enriched.sort((a, b) => Number(b.suppliesSelectedMaterial) - Number(a.suppliesSelectedMaterial));
+    if (materialId) {
+      enriched.sort((a, b) => Number(b.suppliesSelectedMaterial) - Number(a.suppliesSelectedMaterial));
+    }
+
+    res.json({ success: true, valuationRedacted: redacted, data: enriched });
   }
-
-  res.json({ success: true, data: enriched });
-});
+);
 
 router.post(
   '/vendors',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.SUPPLIER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: masterVendorSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof masterVendorSchema>;
@@ -423,10 +530,15 @@ router.post(
         where: { vendorCode: { equals: vendorCode, mode: 'insensitive' }, projectId: body.projectId || null },
       });
       if (dup) {
-        res.status(409).json({ success: false, error: `Vendor code '${vendorCode}' already exists.` });
+        res.status(409).json({ success: false, error: `Supplier code '${vendorCode}' already exists.` });
         return;
       }
     }
+
+    const composedAddress =
+      body.address ||
+      [body.addressLine1, body.addressLine2, body.city, body.district, body.state, body.pinCode].filter(Boolean).join(', ') ||
+      null;
 
     const created = await prisma.vendor.create({
       data: {
@@ -437,12 +549,25 @@ router.post(
         panNumber: body.panNumber?.trim().toUpperCase() || null,
         contactPerson: body.contactPerson || null,
         phone: body.phone || null,
+        alternatePhone: body.alternatePhone || null,
         email: body.email || null,
-        address: body.address || null,
+        address: composedAddress,
+        addressLine1: body.addressLine1 || null,
+        addressLine2: body.addressLine2 || null,
+        city: body.city || null,
+        district: body.district || null,
         state: body.state || null,
+        pinCode: body.pinCode || null,
         stateCode: body.stateCode || null,
         vendorType: body.vendorType || null,
         paymentTerms: body.paymentTerms || null,
+        notes: body.notes || null,
+        manpowerCategory: body.manpowerCategory || null,
+        skillTier: body.skillTier || null,
+        workerType: body.workerType || null,
+        availableWorkforce: body.availableWorkforce ?? null,
+        defaultDailyRate: body.defaultDailyRate ?? null,
+        serviceLocation: body.serviceLocation || null,
         isActive: body.isActive ?? true,
       },
     });
@@ -451,7 +576,7 @@ router.post(
       actorId: req.auth!.userId,
       actorRole: req.auth!.role,
       projectId: created.projectId,
-      action: 'MASTER_VENDOR_CREATE',
+      action: 'MASTER_SUPPLIER_CREATE',
       resourceType: 'Vendor',
       resourceId: created.id,
       status: 'SUCCESS',
@@ -465,12 +590,12 @@ router.post(
 router.patch(
   '/vendors/:id',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.SUPPLIER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: masterVendorSchema.partial() }),
   async (req, res) => {
     const existing = await prisma.vendor.findUnique({ where: { id: req.params.id } });
     if (!existing) {
-      res.status(404).json({ success: false, error: 'Vendor not found.' });
+      res.status(404).json({ success: false, error: 'Supplier not found.' });
       return;
     }
     if (!(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, existing.projectId))) {
@@ -487,12 +612,25 @@ router.patch(
         ...(body.panNumber !== undefined ? { panNumber: body.panNumber ? body.panNumber.trim().toUpperCase() : null } : {}),
         ...(body.contactPerson !== undefined ? { contactPerson: body.contactPerson } : {}),
         ...(body.phone !== undefined ? { phone: body.phone } : {}),
+        ...(body.alternatePhone !== undefined ? { alternatePhone: body.alternatePhone } : {}),
         ...(body.email !== undefined ? { email: body.email || null } : {}),
         ...(body.address !== undefined ? { address: body.address } : {}),
+        ...(body.addressLine1 !== undefined ? { addressLine1: body.addressLine1 } : {}),
+        ...(body.addressLine2 !== undefined ? { addressLine2: body.addressLine2 } : {}),
+        ...(body.city !== undefined ? { city: body.city } : {}),
+        ...(body.district !== undefined ? { district: body.district } : {}),
         ...(body.state !== undefined ? { state: body.state } : {}),
+        ...(body.pinCode !== undefined ? { pinCode: body.pinCode } : {}),
         ...(body.stateCode !== undefined ? { stateCode: body.stateCode } : {}),
         ...(body.vendorType !== undefined ? { vendorType: body.vendorType } : {}),
         ...(body.paymentTerms !== undefined ? { paymentTerms: body.paymentTerms } : {}),
+        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+        ...(body.manpowerCategory !== undefined ? { manpowerCategory: body.manpowerCategory } : {}),
+        ...(body.skillTier !== undefined ? { skillTier: body.skillTier } : {}),
+        ...(body.workerType !== undefined ? { workerType: body.workerType } : {}),
+        ...(body.availableWorkforce !== undefined ? { availableWorkforce: body.availableWorkforce } : {}),
+        ...(body.defaultDailyRate !== undefined ? { defaultDailyRate: body.defaultDailyRate } : {}),
+        ...(body.serviceLocation !== undefined ? { serviceLocation: body.serviceLocation } : {}),
         ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
       },
     });
@@ -504,7 +642,7 @@ router.patch(
 // MATERIALS MASTER + FAST SEARCH + DEPENDENT VENDOR LOOKUP
 // ============================================================
 
-router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
+router.get('/materials', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
   const warehouseId = typeof req.query.warehouseId === 'string' && req.query.warehouseId ? req.query.warehouseId : undefined;
@@ -527,7 +665,7 @@ router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
       ? { projectId: null }
       : projectId
       ? { OR: [{ projectId: null }, { projectId }] }
-      : {};
+      : await getScopedOrNullWhere(req);
 
   const rows = await prisma.material.findMany({
     where: {
@@ -569,6 +707,7 @@ router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
           quantityDelta: true,
           unitRate: true,
           totalCost: true,
+          condition: true,
           isReversed: true,
         },
       },
@@ -591,27 +730,16 @@ router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
       : localSummary.currentStock;
 
     if (warehouseId) {
-      // Compute warehouse-specific balance from ledger rows matching warehouseId/destinationWarehouseId
-      let whBalance = 0;
-      for (const e of m.stockLedger) {
-        if (e.isReversed || e.movementType === StockMovementType.REVERSAL) continue;
-        const delta = Number(e.quantityDelta);
-        if (e.movementType === StockMovementType.TRANSFER) {
-          if (e.destinationWarehouseId === warehouseId) whBalance += Math.abs(delta);
-          if (e.warehouseId === warehouseId) whBalance -= Math.abs(delta);
-        } else if (e.warehouseId === warehouseId || (!e.warehouseId && m.defaultWarehouseId === warehouseId)) {
-          whBalance += delta;
-        }
-      }
-      availableQty = Math.round(whBalance * 1000) / 1000;
+      availableQty = computeWarehouseStock(m.stockLedger, warehouseId, m.defaultWarehouseId);
     }
 
     const vendorMatch = vendorId ? m.vendorMappings.find((vm) => vm.vendorId === vendorId) : undefined;
-    const effectiveRate = vendorMatch?.preferredRate !== null && vendorMatch?.preferredRate !== undefined
-      ? Number(vendorMatch.preferredRate)
-      : isCompanyPool && poolSummary.avgUnitRate > 0
-      ? poolSummary.avgUnitRate
-      : Number(m.standardRate);
+    const effectiveRate =
+      vendorMatch?.preferredRate !== null && vendorMatch?.preferredRate !== undefined
+        ? Number(vendorMatch.preferredRate)
+        : isCompanyPool && poolSummary.avgUnitRate > 0
+        ? poolSummary.avgUnitRate
+        : Number(m.standardRate);
 
     return {
       id: m.id,
@@ -626,6 +754,7 @@ router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
       unit: m.unit,
       standardRate: redacted ? null : Number(m.standardRate),
       suggestedRate: redacted ? null : effectiveRate,
+      gstSlabId: m.gstSlabId ?? null,
       defaultGstRate: Number(m.defaultGstRate),
       hsnCode: m.hsnCode,
       reorderLevel: Number(m.reorderLevel),
@@ -642,12 +771,14 @@ router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
         mappingId: vm.id,
         vendorId: vm.vendorId,
         vendorCode: vm.vendor.vendorCode,
+        vendorMaterialCode: vm.vendorMaterialCode ?? null,
         name: vm.vendor.name,
         gstNumber: vm.vendor.gstNumber,
         phone: vm.vendor.phone,
         isPreferred: vm.isPreferred,
         preferredRate: redacted || vm.preferredRate === null ? null : Number(vm.preferredRate),
         leadTimeDays: vm.leadTimeDays,
+        minOrderQty: vm.minOrderQty !== null && vm.minOrderQty !== undefined ? Number(vm.minOrderQty) : null,
       })),
     };
   });
@@ -662,7 +793,7 @@ router.get('/materials', authenticate, authorize(PERMISSIONS.INVENTORY_READ), as
 router.post(
   '/materials',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: masterMaterialSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof masterMaterialSchema>;
@@ -691,6 +822,11 @@ router.post(
       }
     }
 
+    const slab =
+      body.gstSlabId && prisma.gstSlab?.findUnique
+        ? await prisma.gstSlab.findUnique({ where: { id: body.gstSlabId } })
+        : null;
+
     const created = await prisma.$transaction(async (tx) => {
       const mat = await tx.material.create({
         data: {
@@ -703,8 +839,9 @@ router.post(
           aliases: body.aliases || null,
           unit: body.unit.trim().toUpperCase(),
           standardRate: body.standardRate,
-          defaultGstRate: body.defaultGstRate,
-          hsnCode: body.hsnCode || null,
+          gstSlabId: slab?.id || body.gstSlabId || null,
+          defaultGstRate: slab ? Number(slab.gstPct) : body.defaultGstRate,
+          hsnCode: body.hsnCode || slab?.hsnSacCode || null,
           reorderLevel: body.reorderLevel,
           defaultWarehouseId: body.defaultWarehouseId || null,
           boqItemId: body.projectId ? body.boqItemId || null : null,
@@ -722,7 +859,7 @@ router.post(
             movementType: StockMovementType.OPENING,
             quantityDelta: body.openingStock,
             unitRate: body.standardRate,
-            gstRate: body.defaultGstRate,
+            gstRate: slab ? Number(slab.gstPct) : body.defaultGstRate,
             taxableAmount: Math.round(body.openingStock * body.standardRate * 100) / 100,
             totalCost: Math.round(body.openingStock * body.standardRate * 100) / 100,
             materialCodeSnapshot: mat.code,
@@ -768,7 +905,7 @@ router.post(
 router.patch(
   '/materials/:id',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: masterMaterialSchema.partial() }),
   async (req, res) => {
     const existing = await prisma.material.findUnique({ where: { id: req.params.id } });
@@ -803,6 +940,7 @@ router.patch(
         ...(body.aliases !== undefined ? { aliases: body.aliases } : {}),
         ...(body.unit !== undefined ? { unit: body.unit.trim().toUpperCase() } : {}),
         ...(body.standardRate !== undefined ? { standardRate: body.standardRate } : {}),
+        ...(body.gstSlabId !== undefined ? { gstSlabId: body.gstSlabId } : {}),
         ...(body.defaultGstRate !== undefined ? { defaultGstRate: body.defaultGstRate } : {}),
         ...(body.hsnCode !== undefined ? { hsnCode: body.hsnCode } : {}),
         ...(body.reorderLevel !== undefined ? { reorderLevel: body.reorderLevel } : {}),
@@ -832,9 +970,10 @@ router.patch(
 // MATERIAL <-> VENDOR MAPPINGS
 // ============================================================
 
-router.get('/mappings', authenticate, authorize(PERMISSIONS.INVENTORY_READ), async (req, res) => {
+router.get('/mappings', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.SUPPLIER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const materialId = typeof req.query.materialId === 'string' && req.query.materialId ? req.query.materialId : undefined;
   const vendorId = typeof req.query.vendorId === 'string' && req.query.vendorId ? req.query.vendorId : undefined;
+  const activeOnly = req.query.activeOnly === 'true';
 
   const canViewVal = await canViewInventoryValuation(req.auth!.role);
   const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
@@ -843,6 +982,7 @@ router.get('/mappings', authenticate, authorize(PERMISSIONS.INVENTORY_READ), asy
     where: {
       ...(materialId ? { materialId } : {}),
       ...(vendorId ? { vendorId } : {}),
+      ...(activeOnly ? { isActive: true } : {}),
     },
     include: {
       material: { select: { id: true, code: true, name: true, category: true, unit: true, defaultGstRate: true } },
@@ -856,6 +996,7 @@ router.get('/mappings', authenticate, authorize(PERMISSIONS.INVENTORY_READ), asy
     data: rows.map((r) => ({
       ...r,
       preferredRate: redacted || r.preferredRate === null ? null : Number(r.preferredRate),
+      minOrderQty: r.minOrderQty !== null && r.minOrderQty !== undefined ? Number(r.minOrderQty) : null,
     })),
   });
 });
@@ -863,7 +1004,7 @@ router.get('/mappings', authenticate, authorize(PERMISSIONS.INVENTORY_READ), asy
 router.post(
   '/mappings',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.SUPPLIER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   validate({ body: mappingSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof mappingSchema>;
@@ -872,15 +1013,17 @@ router.post(
       prisma.vendor.findUnique({ where: { id: body.vendorId } }),
     ]);
     if (!mat || !vendor) {
-      res.status(404).json({ success: false, error: 'Material or Vendor not found.' });
+      res.status(404).json({ success: false, error: 'Material or Supplier not found.' });
       return;
     }
 
     const saved = await prisma.materialVendorMapping.upsert({
       where: { materialId_vendorId: { materialId: body.materialId, vendorId: body.vendorId } },
       update: {
+        vendorMaterialCode: body.vendorMaterialCode ?? undefined,
         preferredRate: body.preferredRate ?? undefined,
         leadTimeDays: body.leadTimeDays ?? undefined,
+        minOrderQty: body.minOrderQty ?? undefined,
         isPreferred: body.isPreferred,
         isActive: body.isActive,
         notes: body.notes ?? undefined,
@@ -888,8 +1031,10 @@ router.post(
       create: {
         materialId: body.materialId,
         vendorId: body.vendorId,
+        vendorMaterialCode: body.vendorMaterialCode || null,
         preferredRate: body.preferredRate ?? null,
         leadTimeDays: body.leadTimeDays ?? null,
+        minOrderQty: body.minOrderQty ?? null,
         isPreferred: body.isPreferred,
         isActive: body.isActive,
         notes: body.notes || null,
@@ -903,10 +1048,42 @@ router.post(
   }
 );
 
+router.patch(
+  '/mappings/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.SUPPLIER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  validate({ body: mappingSchema.partial() }),
+  async (req, res) => {
+    const existing = await prisma.materialVendorMapping.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Material-Supplier mapping not found.' });
+      return;
+    }
+    const body = req.body as Partial<z.infer<typeof mappingSchema>>;
+    const updated = await prisma.materialVendorMapping.update({
+      where: { id: existing.id },
+      data: {
+        ...(body.vendorMaterialCode !== undefined ? { vendorMaterialCode: body.vendorMaterialCode } : {}),
+        ...(body.preferredRate !== undefined ? { preferredRate: body.preferredRate } : {}),
+        ...(body.leadTimeDays !== undefined ? { leadTimeDays: body.leadTimeDays } : {}),
+        ...(body.minOrderQty !== undefined ? { minOrderQty: body.minOrderQty } : {}),
+        ...(body.isPreferred !== undefined ? { isPreferred: body.isPreferred } : {}),
+        ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+      },
+      include: {
+        material: { select: { id: true, code: true, name: true, unit: true } },
+        vendor: { select: { id: true, vendorCode: true, name: true, gstNumber: true } },
+      },
+    });
+    res.json({ success: true, data: updated });
+  }
+);
+
 router.delete(
   '/mappings/:id',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.SUPPLIER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
   async (req, res) => {
     await prisma.materialVendorMapping.delete({ where: { id: req.params.id } });
     res.json({ success: true });
@@ -917,89 +1094,96 @@ router.delete(
 // MACHINERY MASTER SEARCH, CREATE & EDIT
 // ============================================================
 
-router.get('/equipment', authenticate, authorize(PERMISSIONS.FLEET_READ), async (req, res) => {
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
-  const ownership = typeof req.query.ownership === 'string' && req.query.ownership ? req.query.ownership : undefined;
-  const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
-  const activeOnly = req.query.activeOnly !== 'false';
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+router.get(
+  '/equipment',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.MACHINERY_READ, PERMISSIONS.FLEET_READ),
+  async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
+    const ownership = typeof req.query.ownership === 'string' && req.query.ownership ? req.query.ownership : undefined;
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+    const activeOnly = req.query.activeOnly !== 'false';
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
 
-  if (projectId && !(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, projectId))) {
-    res.status(403).json({ success: false, error: 'Forbidden' });
-    return;
-  }
-
-  const canViewVal = await canViewInventoryValuation(req.auth!.role);
-  const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
-
-  const rows = await prisma.equipment.findMany({
-    where: {
-      ...(activeOnly ? { isActive: true } : {}),
-      ...(ownership ? { ownership: ownership as OwnershipType } : {}),
-      ...(status ? { status: status as any } : {}),
-      ...(projectId ? { OR: [{ projectId: null }, { projectId }] } : {}),
-      ...(q
-        ? {
-            OR: [
-              { name: { contains: q, mode: 'insensitive' } },
-              { assetCode: { contains: q, mode: 'insensitive' } },
-              { brand: { contains: q, mode: 'insensitive' } },
-              { make: { contains: q, mode: 'insensitive' } },
-              { model: { contains: q, mode: 'insensitive' } },
-              { registrationNumber: { contains: q, mode: 'insensitive' } },
-              { serialNumber: { contains: q, mode: 'insensitive' } },
-              { category: { contains: q, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    },
-    include: {
-      project: { select: { id: true, code: true, name: true } },
-      currentWarehouse: { select: { id: true, code: true, name: true, locationType: true } },
-      vendor: { select: { id: true, name: true, gstNumber: true, phone: true } },
-      assignments: {
-        where: { status: 'ACTIVE' },
-        include: { project: { select: { id: true, code: true, name: true } } },
-        take: 1,
-      },
-    },
-    orderBy: [{ name: 'asc' }],
-    take: limit,
-  });
-
-  const enriched = rows.map((eq) => {
-    const activeAssignment = eq.assignments[0] || null;
-    const isBusy = Boolean(activeAssignment) || eq.status !== 'ACTIVE' || !eq.isActive;
-    let unavailableReason: string | null = null;
-    if (!eq.isActive) unavailableReason = 'Asset deactivated';
-    else if (eq.status === 'MAINTENANCE') unavailableReason = 'Under maintenance';
-    else if (eq.status === 'RETIRED') unavailableReason = 'Retired';
-    else if (eq.status === 'IDLE') unavailableReason = 'Marked IDLE / hold';
-    else if (activeAssignment) {
-      unavailableReason = `Allocated to ${activeAssignment.project.code} (${activeAssignment.project.name})`;
+    if (projectId && !(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden' });
+      return;
     }
 
-    return {
-      ...eq,
-      purchaseValue: redacted ? null : Number(eq.purchaseValue),
-      hourlyRate: redacted ? null : Number(eq.hourlyRate),
-      currentMeterHours: Number(eq.currentMeterHours),
-      nextServiceHours: Number(eq.nextServiceHours),
-      serviceIntervalHours: Number(eq.serviceIntervalHours),
-      activeAssignment,
-      isAvailableForAllocation: !isBusy,
-      unavailableReason,
-    };
-  });
+    const canViewVal = await canViewInventoryValuation(req.auth!.role);
+    const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
+    const scopeWhere = await getScopedOrNullWhere(req, projectId);
 
-  res.json({ success: true, valuationRedacted: redacted, data: enriched });
-});
+    const rows = await prisma.equipment.findMany({
+      where: {
+        ...(activeOnly ? { isActive: true } : {}),
+        ...(ownership ? { ownership: ownership as OwnershipType } : {}),
+        ...(status ? { status: status as any } : {}),
+        ...scopeWhere,
+        ...(q
+          ? {
+              OR: [
+                { name: { contains: q, mode: 'insensitive' } },
+                { assetCode: { contains: q, mode: 'insensitive' } },
+                { brand: { contains: q, mode: 'insensitive' } },
+                { make: { contains: q, mode: 'insensitive' } },
+                { model: { contains: q, mode: 'insensitive' } },
+                { registrationNumber: { contains: q, mode: 'insensitive' } },
+                { serialNumber: { contains: q, mode: 'insensitive' } },
+                { category: { contains: q, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        project: { select: { id: true, code: true, name: true } },
+        currentWarehouse: { select: { id: true, code: true, name: true, locationType: true } },
+        vendor: { select: { id: true, name: true, gstNumber: true, phone: true } },
+        assignments: {
+          where: { status: 'ACTIVE' },
+          include: { project: { select: { id: true, code: true, name: true } } },
+          take: 1,
+        },
+      },
+      orderBy: [{ name: 'asc' }],
+      take: limit,
+    });
+
+    const enriched = rows.map((eq) => {
+      const activeAssignment = eq.assignments[0] || null;
+      const isBusy = Boolean(activeAssignment) || eq.status !== 'ACTIVE' || !eq.isActive;
+      let unavailableReason: string | null = null;
+      if (!eq.isActive) unavailableReason = 'Asset deactivated';
+      else if (eq.status === 'MAINTENANCE') unavailableReason = 'Under maintenance';
+      else if (eq.status === 'RETIRED') unavailableReason = 'Retired';
+      else if (eq.status === 'IDLE') unavailableReason = 'Marked IDLE / hold';
+      else if (activeAssignment) {
+        unavailableReason = `Allocated to ${activeAssignment.project.code} (${activeAssignment.project.name})`;
+      }
+
+      return {
+        ...eq,
+        purchaseValue: redacted ? null : Number(eq.purchaseValue),
+        hourlyRate: redacted ? null : Number(eq.hourlyRate),
+        dailyRate: redacted || eq.dailyRate === null || eq.dailyRate === undefined ? null : Number(eq.dailyRate),
+        currentMeterHours: Number(eq.currentMeterHours),
+        nextServiceHours: Number(eq.nextServiceHours),
+        serviceIntervalHours: Number(eq.serviceIntervalHours),
+        activeAssignment,
+        isAvailableForAllocation: !isBusy,
+        unavailableReason,
+      };
+    });
+
+    res.json({ success: true, valuationRedacted: redacted, data: enriched });
+  }
+);
 
 router.post(
   '/equipment',
   authenticate,
-  authorize(PERMISSIONS.FLEET_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.MACHINERY_MANAGE, PERMISSIONS.FLEET_MANAGE),
   validate({ body: masterEquipmentSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof masterEquipmentSchema>;
@@ -1036,6 +1220,10 @@ router.post(
         purchaseValue: body.purchaseValue,
         gstRate: body.gstRate,
         hourlyRate: body.hourlyRate,
+        rentalRateUnit: body.rentalRateUnit || 'HOURLY',
+        dailyRate: body.dailyRate ?? 0,
+        rentalStartDate: body.rentalStartDate ? new Date(body.rentalStartDate) : null,
+        rentalEndDate: body.rentalEndDate ? new Date(body.rentalEndDate) : null,
         meterType: body.meterType,
         serviceIntervalHours: body.serviceIntervalHours,
         currentMeterHours: body.currentMeterHours,
@@ -1044,7 +1232,7 @@ router.post(
         insuranceExpiry: body.insuranceExpiry ? new Date(body.insuranceExpiry) : null,
         remarks: body.remarks || null,
         isActive: body.isActive ?? true,
-        status: 'ACTIVE',
+        status: (body.status as any) || 'ACTIVE',
       },
       include: {
         currentWarehouse: { select: { id: true, code: true, name: true } },
@@ -1070,7 +1258,7 @@ router.post(
 router.patch(
   '/equipment/:id',
   authenticate,
-  authorize(PERMISSIONS.FLEET_MANAGE),
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.MACHINERY_MANAGE, PERMISSIONS.FLEET_MANAGE),
   validate({ body: masterEquipmentSchema.partial() }),
   async (req, res) => {
     const existing = await prisma.equipment.findUnique({ where: { id: req.params.id } });
@@ -1095,13 +1283,20 @@ router.patch(
         ...(body.serialNumber !== undefined ? { serialNumber: body.serialNumber?.trim().toUpperCase() || null } : {}),
         ...(body.capacity !== undefined ? { capacity: body.capacity } : {}),
         ...(body.ownership !== undefined ? { ownership: body.ownership as OwnershipType } : {}),
+        ...(body.purchaseDate !== undefined ? { purchaseDate: body.purchaseDate ? new Date(body.purchaseDate) : null } : {}),
         ...(body.hourlyRate !== undefined ? { hourlyRate: body.hourlyRate } : {}),
+        ...(body.rentalRateUnit ? { rentalRateUnit: body.rentalRateUnit } : {}),
+        ...(body.dailyRate !== undefined && body.dailyRate !== null ? { dailyRate: body.dailyRate } : {}),
+        ...(body.rentalStartDate !== undefined ? { rentalStartDate: body.rentalStartDate ? new Date(body.rentalStartDate) : null } : {}),
+        ...(body.rentalEndDate !== undefined ? { rentalEndDate: body.rentalEndDate ? new Date(body.rentalEndDate) : null } : {}),
         ...(body.purchaseValue !== undefined ? { purchaseValue: body.purchaseValue } : {}),
         ...(body.gstRate !== undefined ? { gstRate: body.gstRate } : {}),
         ...(body.currentWarehouseId !== undefined ? { currentWarehouseId: body.currentWarehouseId } : {}),
         ...(body.vendorId !== undefined ? { vendorId: body.vendorId } : {}),
         ...(body.meterType !== undefined ? { meterType: body.meterType } : {}),
+        ...(body.currentMeterHours !== undefined ? { currentMeterHours: body.currentMeterHours } : {}),
         ...(body.serviceIntervalHours !== undefined ? { serviceIntervalHours: body.serviceIntervalHours } : {}),
+        ...(body.status !== undefined ? { status: body.status as any } : {}),
         ...(body.warrantyExpiry !== undefined ? { warrantyExpiry: body.warrantyExpiry ? new Date(body.warrantyExpiry) : null } : {}),
         ...(body.insuranceExpiry !== undefined ? { insuranceExpiry: body.insuranceExpiry ? new Date(body.insuranceExpiry) : null } : {}),
         ...(body.remarks !== undefined ? { remarks: body.remarks } : {}),

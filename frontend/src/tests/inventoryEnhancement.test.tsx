@@ -13,6 +13,9 @@ import { MaterialsInPanel } from '../features/inventory/MaterialsInPanel';
 import { InventoryMastersPanel } from '../features/inventory/InventoryMastersPanel';
 import { InventoryReportsPanel } from '../features/inventory/InventoryReportsPanel';
 import { FleetPage } from '../features/fleet/FleetPage';
+import { MasterDataPage } from '../features/masters/MasterDataPage';
+import { ManpowerPage } from '../features/manpower/ManpowerPage';
+import { AppShell } from '../components/AppShell';
 import { api } from '../api/client';
 
 vi.mock('../api/client', () => ({
@@ -266,7 +269,7 @@ describe('BillX V3 Inventory Management Enhancement Frontend & A11y Tests', () =
 
     await waitFor(() => expect(screen.getByText(/Multi-Line Materials IN/i)).toBeInTheDocument());
 
-    const vendorInput = screen.getByRole('combobox', { name: /Vendor \/ Supplier/i });
+    const vendorInput = screen.getByRole('combobox', { name: /Supplier/i });
     fireEvent.focus(vendorInput);
     await waitFor(() => expect(screen.getAllByText('ABC Cement Suppliers').length).toBeGreaterThan(0));
     fireEvent.click(screen.getAllByText('ABC Cement Suppliers')[0]);
@@ -302,7 +305,7 @@ describe('BillX V3 Inventory Management Enhancement Frontend & A11y Tests', () =
     await waitFor(() => expect(screen.getByText(/Financial costs & valuation hidden for Storekeeper role/i)).toBeInTheDocument());
     expect(screen.getByText(/Rate REDACTED/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Vendors & Ledger/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Stock Movement/i }));
     await waitFor(() => expect(screen.getByText('REDACTED')).toBeInTheDocument());
     await runA11y(container);
   });
@@ -380,7 +383,7 @@ describe('BillX V3 Inventory Management Enhancement Frontend & A11y Tests', () =
       </I18nextProvider>
     );
 
-    const vendorInput = screen.getByRole('combobox', { name: /Vendor \/ Supplier/i });
+    const vendorInput = screen.getByRole('combobox', { name: /Supplier/i });
     fireEvent.focus(vendorInput);
     await waitFor(() => expect(screen.getAllByText('ABC Cement Suppliers').length).toBeGreaterThan(0));
     fireEvent.click(screen.getAllByText('ABC Cement Suppliers')[0]);
@@ -439,8 +442,8 @@ describe('BillX V3 Inventory Management Enhancement Frontend & A11y Tests', () =
     await waitFor(() => expect(screen.getByText(/GST Tax Slabs/i)).toBeInTheDocument());
 
     fireEvent.change(screen.getByLabelText(/GST Slab Name/i), { target: { value: 'GST 5%' } });
-    fireEvent.change(screen.getByLabelText(/GST Percentage/i), { target: { value: '5' } });
-    fireEvent.click(screen.getAllByRole('button', { name: /^Add$/i })[2]);
+    fireEvent.change(screen.getByLabelText(/GST Rate Percentage/i), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add Slab/i }));
 
     await waitFor(() =>
       expect(mockedApi.post).toHaveBeenCalledWith(
@@ -455,5 +458,77 @@ describe('BillX V3 Inventory Management Enhancement Frontend & A11y Tests', () =
     expect(screen.getByText('₹400.00')).toBeInTheDocument();
     expect(screen.getByText('₹12,000.00')).toBeInTheDocument();
     expect(screen.getAllByText('REDACTED')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: /Procurement Reports/i })).toBeInTheDocument();
+  });
+
+  it('renders independent Master Data sidebar route with 5 ordered sections, Supplier Manpower fields & 7 Inventory operational tabs', async () => {
+    const { container, unmount } = render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/masters']}>
+            <AppShell>
+              <MasterDataPage />
+            </AppShell>
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+
+    await waitFor(() => expect(screen.getAllByRole('link', { name: /Master Data/i }).length).toBeGreaterThan(0));
+    const navLinks = Array.from(container.querySelectorAll('aside nav a')).map((a) => a.textContent?.trim());
+    const invIdx = navLinks.indexOf('Inventory');
+    const mdIdx = navLinks.indexOf('Master Data');
+    expect(invIdx).toBeGreaterThan(-1);
+    expect(mdIdx).toBe(invIdx + 1);
+    expect(screen.getByRole('button', { name: /1\. Units, Categories, GST & Warehouses/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /2\. Materials Master/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /3\. Material–Supplier Mapping/i })).toBeInTheDocument();
+    const supBtn = screen.getByRole('button', { name: /4\. Supplier Master/i });
+    expect(supBtn).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /5\. Machinery Master/i })).toBeInTheDocument();
+
+    fireEvent.click(supBtn);
+    await waitFor(() => expect(screen.getByLabelText(/Supplier Type/i)).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText(/Supplier Type/i), { target: { value: 'MANPOWER_SUPPLIER' } });
+    expect(screen.getByLabelText(/Manpower Category/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Workforce$/i)).toBeInTheDocument();
+    await runA11y(container);
+    unmount();
+
+    const invRender = render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/projects/proj-a/inventory']}>
+            <Routes>
+              <Route path="/projects/:projectId/inventory" element={<InventoryPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: /Inventory Dashboard/i })).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Materials Inventory/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Machinery Inventory/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Procurement/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Stock Movement/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Project Allocation/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Inventory Reports/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Add Material/i })).not.toBeInTheDocument();
+    invRender.unmount();
+
+    const mpRender = render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/projects/proj-a/manpower']}>
+            <Routes>
+              <Route path="/projects/:projectId/manpower" element={<ManpowerPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Manpower Supplier/i })).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Direct Expenses & Supplier Dues/i })).toBeInTheDocument();
+    mpRender.unmount();
   });
 });

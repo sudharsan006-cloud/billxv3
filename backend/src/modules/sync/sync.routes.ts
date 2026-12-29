@@ -3,14 +3,22 @@ import { z } from 'zod';
 import { ReportStatus, StockMovementType } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { authorize, checkRolePermission, requireProjectScope } from '../../middleware/rbac';
 import {
   isDifferentProjectRecord,
   validateBoqItemsInProject,
 } from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
-import { PERMISSIONS } from '../auth/permissions';
+import { PERMISSIONS, Permission } from '../auth/permissions';
+
+const SYNC_ENTITY_PERMISSION: Record<string, Permission> = {
+  DSR: PERMISSIONS.DSR_WRITE,
+  MEASUREMENT: PERMISSIONS.MEASUREMENT_WRITE,
+  STOCK_MOVEMENT: PERMISSIONS.INVENTORY_GRN_ISSUE,
+  MANPOWER_LOG: PERMISSIONS.MANPOWER_LOG,
+  EQUIPMENT_LOG: PERMISSIONS.FLEET_LOG,
+};
 import { PREDEFINED_SITE_PHRASES } from '../site-reports/siteReports.routes';
 import {
   computeProjectPoolMaterialSummary,
@@ -40,7 +48,7 @@ router.get(
   requireProjectScope('projectId'),
   async (req, res) => {
     const projectId = req.params.projectId;
-    const [project, boqItems, materials, equipment, workerRoles, warehouses, vendors] = await Promise.all([
+    const [project, boqItems, materials, equipment, workerRoles, warehouses, vendors, units] = await Promise.all([
       prisma.project.findUnique({ where: { id: projectId } }),
       prisma.boqItem.findMany({
         where: { projectId, version: { isActive: true } },
@@ -67,7 +75,7 @@ router.get(
           isActive: true,
           OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
         },
-        select: { id: true, projectId: true, assetCode: true, name: true, hourlyRate: true, currentMeterHours: true, status: true },
+        select: { id: true, projectId: true, assetCode: true, name: true, ownership: true, hourlyRate: true, currentMeterHours: true, status: true },
       }),
       prisma.workerRole.findMany({
         where: { projectId },
@@ -79,8 +87,15 @@ router.get(
       }),
       prisma.vendor.findMany({
         where: { isActive: true, OR: [{ projectId: null }, { projectId }] },
-        select: { id: true, vendorCode: true, name: true, gstNumber: true },
+        select: { id: true, vendorCode: true, name: true, gstNumber: true, vendorType: true },
       }),
+      prisma.unitOfMeasurement?.findMany
+        ? prisma.unitOfMeasurement.findMany({
+            where: { isActive: true },
+            select: { id: true, code: true, name: true, category: true },
+            orderBy: { code: 'asc' },
+          })
+        : Promise.resolve([]),
     ]);
 
     res.json({
@@ -94,6 +109,7 @@ router.get(
         workerRoles,
         warehouses,
         vendors,
+        units,
         phrases: PREDEFINED_SITE_PHRASES,
       },
     });
@@ -124,6 +140,14 @@ router.post(
 
     for (const m of body.mutations) {
       try {
+        const requiredPerm = SYNC_ENTITY_PERMISSION[m.entityType];
+        if (requiredPerm && !(await checkRolePermission(req.auth!.role, requiredPerm))) {
+          errors.push({
+            clientSyncId: m.clientSyncId,
+            error: `Forbidden: role lacks '${requiredPerm}' for ${m.entityType}.`,
+          });
+          continue;
+        }
         if (m.entityType === 'DSR') {
           const existing = await prisma.dailySiteReport.findUnique({
             where: { clientSyncId: m.clientSyncId },
@@ -291,7 +315,7 @@ router.post(
             continue;
           }
           const p = m.payload as Record<string, unknown>;
-          const allowedTypes = new Set(['SITE_RECEIPT', 'SITE_ISSUE', 'RETURN', 'WASTE']);
+          const allowedTypes = new Set(['SITE_RECEIPT', 'SITE_ISSUE', 'CONSUMPTION', 'RETURN', 'WASTE']);
           const rawType = String(p.movementType || 'SITE_ISSUE');
           if (!allowedTypes.has(rawType)) {
             errors.push({ clientSyncId: m.clientSyncId, error: `Invalid offline stock movement type '${rawType}'.` });
@@ -304,7 +328,7 @@ router.post(
           }
 
           const mat = await prisma.material.findFirst({
-            where: { id: String(p.materialId), OR: [{ projectId }, { projectId: null }] },
+            where: { id: String(p.materialId), isActive: true, OR: [{ projectId }, { projectId: null }] },
             include: {
               stockLedger: {
                 where: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
@@ -316,13 +340,14 @@ router.post(
                   quantityDelta: true,
                   unitRate: true,
                   totalCost: true,
+                  condition: true,
                   isReversed: true,
                 },
               },
             },
           });
           if (!mat) {
-            errors.push({ clientSyncId: m.clientSyncId, error: 'Material not found in project or company pool.' });
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Active material not found in project or company pool.' });
             continue;
           }
           const boqCheck = await validateBoqItemsInProject(projectId, [
@@ -355,6 +380,7 @@ router.post(
 
           const reducesStock =
             movementType === StockMovementType.SITE_ISSUE ||
+            movementType === StockMovementType.CONSUMPTION ||
             movementType === StockMovementType.WASTE ||
             (isCompanyPool && movementType === StockMovementType.RETURN);
           if (reducesStock && qty > availableRemaining + 0.001) {
@@ -365,6 +391,13 @@ router.post(
             continue;
           }
 
+          const condStr = typeof p.condition === 'string' ? p.condition : null;
+          const isUsableReturn =
+            isCompanyPool &&
+            movementType === StockMovementType.RETURN &&
+            condStr?.toUpperCase() !== 'DAMAGED' &&
+            condStr?.toUpperCase() !== 'REJECTED';
+
           const delta = normalizeLedgerDelta(movementType, qty);
           const resolvedRate =
             p.unitRate !== undefined && Number(p.unitRate) > 0
@@ -374,11 +407,15 @@ router.post(
             data: {
               projectId,
               fromProjectId: isCompanyPool && movementType === StockMovementType.RETURN ? projectId : null,
-              toProjectId: isCompanyPool && movementType === StockMovementType.RETURN ? null : undefined,
+              toProjectId: isUsableReturn ? null : undefined,
               warehouseId: typeof p.warehouseId === 'string' && p.warehouseId ? p.warehouseId : null,
               materialId: mat.id,
               boqItemId: (p.boqItemId as string) || mat.boqItemId || null,
+              reportId: typeof p.reportId === 'string' ? p.reportId : null,
               movementType,
+              condition: condStr,
+              voucherNumber: typeof p.voucherNumber === 'string' ? p.voucherNumber : null,
+              recipientName: typeof p.recipientName === 'string' ? p.recipientName : null,
               quantityDelta: delta,
               unitRate: resolvedRate,
               totalCost: Math.round(Math.abs(delta) * resolvedRate * 100) / 100,
@@ -444,6 +481,7 @@ router.post(
             data: {
               projectId,
               workerRoleId: String(p.workerRoleId),
+              vendorId: typeof p.vendorId === 'string' ? p.vendorId : null,
               boqItemId: (p.boqItemId as string) || null,
               reportId: (p.reportId as string) || null,
               logDate: new Date(String(p.logDate || new Date().toISOString().slice(0, 10))),
@@ -477,14 +515,14 @@ router.post(
               id: String(p.equipmentId),
               OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
             },
-            select: { id: true, hourlyRate: true, status: true },
+            select: { id: true, hourlyRate: true, status: true, isActive: true },
           });
           if (!eq) {
             errors.push({ clientSyncId: m.clientSyncId, error: 'Equipment not found in project.' });
             continue;
           }
-          if (eq.status === 'MAINTENANCE' || eq.status === 'RETIRED') {
-            errors.push({ clientSyncId: m.clientSyncId, error: `Equipment is ${eq.status} and cannot log hours.` });
+          if (eq.isActive === false || eq.status === 'MAINTENANCE' || eq.status === 'RETIRED') {
+            errors.push({ clientSyncId: m.clientSyncId, error: `Equipment is ${eq.isActive === false ? 'INACTIVE' : eq.status} and cannot log hours.` });
             continue;
           }
           const boqCheck = await validateBoqItemsInProject(projectId, [
@@ -497,6 +535,10 @@ router.post(
           const productiveHours = Number(p.productiveHours || 0);
           const idleHours = Number(p.idleHours || 0);
           const downtimeHours = Number(p.downtimeHours || 0);
+          if (productiveHours + idleHours + downtimeHours > 24.0001) {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Combined equipment hours cannot exceed 24.' });
+            continue;
+          }
           const computedCost = Math.round(productiveHours * Number(eq.hourlyRate) * 100) / 100;
           const rentalOrOpCost =
             p.rentalOrOpCost !== undefined && Number(p.rentalOrOpCost) > 0
@@ -514,6 +556,10 @@ router.post(
                 productiveHours,
                 idleHours,
                 downtimeHours,
+                downtimeReason: typeof p.downtimeReason === 'string' ? p.downtimeReason : null,
+                tripOrigin: typeof p.tripOrigin === 'string' ? p.tripOrigin : null,
+                tripDestination: typeof p.tripDestination === 'string' ? p.tripDestination : null,
+                tripPurpose: typeof p.tripPurpose === 'string' ? p.tripPurpose : null,
                 fuelLitres: Number(p.fuelLitres || 0),
                 fuelCost: Number(p.fuelCost || 0),
                 rentalOrOpCost,

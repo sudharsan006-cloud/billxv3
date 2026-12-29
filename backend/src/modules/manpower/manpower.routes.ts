@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { authorize, authorizeAny, requireProjectScope } from '../../middleware/rbac';
 import {
   isDifferentProjectRecord,
   sendClientSyncProjectConflict,
@@ -22,6 +22,8 @@ const workerRoleSchema = z.object({
 
 const manpowerLogSchema = z.object({
   workerRoleId: z.string().uuid(),
+  vendorId: z.string().uuid().optional().nullable(),
+  workerId: z.string().uuid().optional().nullable(),
   boqItemId: z.string().uuid().optional().nullable(),
   reportId: z.string().uuid().optional().nullable(),
   logDate: z.string(),
@@ -32,6 +34,42 @@ const manpowerLogSchema = z.object({
   notes: z.string().max(300).optional().nullable(),
   clientSyncId: z.string().max(100).optional().nullable(),
 });
+
+// GET /api/manpower/projects/:projectId/suppliers (Active global & project Manpower Suppliers)
+router.get(
+  '/projects/:projectId/suppliers',
+  authenticate,
+  authorizeAny(PERMISSIONS.MANPOWER_READ, PERMISSIONS.SUPPLIER_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const suppliers = await prisma.vendor.findMany({
+      where: {
+        isActive: true,
+        OR: [{ projectId }, { projectId: null }],
+        vendorType: { in: ['MANPOWER_SUPPLIER', 'Manpower Supplier', 'SUBCONTRACTOR', 'Subcontractor'] },
+      },
+      orderBy: { name: 'asc' },
+      select: {
+        id: true,
+        vendorCode: true,
+        name: true,
+        vendorType: true,
+        contactPerson: true,
+        phone: true,
+        manpowerCategory: true,
+        skillTier: true,
+        workerType: true,
+        availableWorkforce: true,
+        defaultDailyRate: true,
+        serviceLocation: true,
+        paymentTerms: true,
+        projectId: true,
+      },
+    });
+    res.json({ success: true, data: suppliers });
+  }
+);
 
 // GET /api/manpower/projects/:projectId/roles
 router.get(
@@ -84,6 +122,7 @@ router.get(
       include: {
         workerRole: { select: { name: true, nameTa: true, dailyWageRate: true } },
         boqItem: { select: { itemCode: true, description: true } },
+        vendor: { select: { id: true, vendorCode: true, name: true, vendorType: true, manpowerCategory: true, skillTier: true } },
       },
     });
     res.json({ success: true, data: logs });
@@ -123,6 +162,25 @@ router.post(
       return;
     }
 
+    if (body.vendorId) {
+      const sup = await prisma.vendor.findFirst({
+        where: { id: body.vendorId, isActive: true, OR: [{ projectId }, { projectId: null }] },
+        select: { id: true },
+      });
+      if (!sup) {
+        res.status(400).json({ success: false, error: 'Selected Manpower Supplier is inactive or out of scope.' });
+        return;
+      }
+    }
+
+    if (body.workerId) {
+      const wrk = await prisma.worker.findUnique({ where: { id: body.workerId }, select: { id: true } });
+      if (!wrk) {
+        res.status(400).json({ success: false, error: 'Selected worker does not exist.' });
+        return;
+      }
+    }
+
     const boqCheck = await validateBoqItemsInProject(projectId, [body.boqItemId]);
     if (!boqCheck.valid) {
       res.status(400).json({ success: false, error: boqCheck.error });
@@ -150,6 +208,8 @@ router.post(
       data: {
         projectId,
         workerRoleId: body.workerRoleId,
+        vendorId: body.vendorId || null,
+        workerId: body.workerId || null,
         boqItemId: body.boqItemId || null,
         reportId: body.reportId || null,
         logDate: new Date(body.logDate),
@@ -164,6 +224,7 @@ router.post(
       include: {
         workerRole: { select: { name: true, nameTa: true } },
         boqItem: { select: { itemCode: true, description: true } },
+        vendor: { select: { id: true, vendorCode: true, name: true, vendorType: true, manpowerCategory: true, skillTier: true } },
       },
     });
 

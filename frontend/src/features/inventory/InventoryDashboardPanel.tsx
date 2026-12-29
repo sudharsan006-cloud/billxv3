@@ -9,6 +9,7 @@ interface DashboardData {
   kpis: {
     totalMaterialItems: number;
     totalMaterialStockQty: number;
+    totalAllocatedStockQty?: number;
     totalMaterialStockValue: number | null;
     totalMachineryAssets: number;
     availableMachinery: number;
@@ -16,6 +17,8 @@ interface DashboardData {
     maintenanceMachinery: number;
     lowStockAlertsCount: number;
     pendingRequisitionsCount: number;
+    pendingPurchaseOrdersCount?: number;
+    pendingGrnsCount?: number;
   };
   lowStockAlerts: Array<{
     materialId: string;
@@ -76,6 +79,7 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
   const [redacted, setRedacted] = useState(false);
   const [warehouses, setWarehouses] = useState<WarehouseOpt[]>([]);
   const [materials, setMaterials] = useState<MaterialOpt[]>([]);
+  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
   const [projects, setProjects] = useState<ProjectOpt[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -84,6 +88,7 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
     projectId: fixedProjectId || '',
     warehouseId: '',
     materialId: '',
+    category: '',
     movementType: '',
     status: '',
     fromDate: '',
@@ -99,10 +104,12 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
       api.get('/inventory/masters/warehouses'),
       api.get('/inventory/masters/materials', { params: { limit: 100, ...(fixedProjectId ? { projectId: fixedProjectId } : {}) } }),
       fixedProjectId ? Promise.resolve({ data: { data: [] } }) : api.get('/projects'),
-    ]).then(([wRes, mRes, pRes]) => {
+      api.get('/inventory/masters/categories'),
+    ]).then(([wRes, mRes, pRes, cRes]) => {
       if (wRes.status === 'fulfilled') setWarehouses(wRes.value.data?.data || []);
       if (mRes.status === 'fulfilled') setMaterials(mRes.value.data?.data || []);
       if (pRes.status === 'fulfilled') setProjects(pRes.value.data?.data || []);
+      if (cRes.status === 'fulfilled') setCategories(cRes.value.data?.data || []);
     });
   }, [fixedProjectId]);
 
@@ -114,6 +121,7 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
       if (filters.projectId) params.projectId = filters.projectId;
       if (filters.warehouseId) params.warehouseId = filters.warehouseId;
       if (filters.materialId) params.materialId = filters.materialId;
+      if (filters.category) params.category = filters.category;
       if (filters.movementType) params.movementType = filters.movementType;
       if (filters.status) params.status = filters.status;
       if (filters.fromDate) params.fromDate = filters.fromDate;
@@ -130,7 +138,7 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
 
   useEffect(() => {
     loadDashboard();
-  }, [filters.projectId, filters.warehouseId, filters.materialId, filters.movementType, filters.status, filters.fromDate, filters.toDate]);
+  }, [filters.projectId, filters.warehouseId, filters.materialId, filters.category, filters.movementType, filters.status, filters.fromDate, filters.toDate]);
 
   return (
     <div className="space-y-6">
@@ -149,7 +157,7 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
           <Filter className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
           <span>Dashboard Filters</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
           {!fixedProjectId && (
             <div>
               <label htmlFor="dash-proj" className="block text-xs font-semibold text-slate-700 mb-1">Project</label>
@@ -187,6 +195,20 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
             onChange={(val) => setFilters((f) => ({ ...f, materialId: val }))}
             options={materials.map((m) => ({ value: m.id, code: m.code, label: m.name }))}
           />
+          <div>
+            <label htmlFor="dash-cat" className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+            <select
+              id="dash-cat"
+              value={filters.category}
+              onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value }))}
+              className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-xs"
+            >
+              <option value="">All Categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.name}>{c.name}</option>
+              ))}
+            </select>
+          </div>
           <div>
             <label htmlFor="dash-type" className="block text-xs font-semibold text-slate-700 mb-1">Transaction Type</label>
             <select
@@ -241,7 +263,9 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
                 <span>Material Items</span>
               </div>
               <div className="text-2xl font-bold text-slate-900 mt-1">{data.kpis.totalMaterialItems}</div>
-              <div className="text-xs text-slate-500 mt-0.5">Net Qty: {data.kpis.totalMaterialStockQty.toLocaleString('en-IN')}</div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                Avail: {data.kpis.totalMaterialStockQty.toLocaleString('en-IN')} · Alloc: {(data.kpis.totalAllocatedStockQty ?? 0).toLocaleString('en-IN')}
+              </div>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <div className="text-xs font-semibold text-slate-500">Total Stock Value</div>
@@ -273,9 +297,11 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
               <div className="text-xs text-slate-500 mt-0.5">Below reorder threshold</div>
             </div>
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="text-xs font-semibold text-slate-500">Pending Requisitions</div>
+              <div className="text-xs font-semibold text-slate-500">Pending Procurement</div>
               <div className="text-2xl font-bold text-amber-700 mt-1">{data.kpis.pendingRequisitionsCount}</div>
-              <div className="text-xs text-slate-500 mt-0.5">Awaiting approval / PO</div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                PRs · {data.kpis.pendingPurchaseOrdersCount ?? 0} POs · {data.kpis.pendingGrnsCount ?? 0} GRNs
+              </div>
             </div>
           </div>
 

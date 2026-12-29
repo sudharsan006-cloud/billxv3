@@ -356,7 +356,7 @@ export function AnalyticsPage() {
               <div className="text-xl font-bold text-amber-700">₹{summary.kpis.pendingReceivables.toLocaleString('en-IN')}</div>
             </div>
             <div className="bg-white p-4 rounded-xl border border-slate-200">
-              <div className="text-xs text-slate-500">Pending Vendor Dues</div>
+              <div className="text-xs text-slate-500">Pending Supplier Dues</div>
               <div className="text-xl font-bold text-red-700">₹{summary.kpis.vendorDues.toLocaleString('en-IN')}</div>
             </div>
             <div className="bg-white p-4 rounded-xl border border-slate-200">

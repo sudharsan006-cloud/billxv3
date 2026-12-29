@@ -91,6 +91,7 @@ export function FleetPage() {
   const [logs, setLogs] = useState<EquipmentLogRow[]>([]);
   const [maintHistory, setMaintHistory] = useState<MaintRow[]>([]);
   const [fuelMats, setFuelMats] = useState<FuelMatOpt[]>([]);
+  const [suppliers, setSuppliers] = useState<Array<{ id: string; vendorCode?: string | null; name: string; supplierType?: string | null }>>([]);
   const [spareParts, setSpareParts] = useState<SparePartRow[]>([]);
   const [bulkLogMode, setBulkLogMode] = useState(false);
   const [bulkLogs, setBulkLogs] = useState([
@@ -107,6 +108,7 @@ export function FleetPage() {
     registrationNumber: '',
     meterType: 'HOURS',
     ownership: 'OWNED',
+    vendorId: '',
     hourlyRate: '1800',
     serviceIntervalHours: '250',
   });
@@ -145,12 +147,13 @@ export function FleetPage() {
 
   const loadAll = async () => {
     if (!projectId) return;
-    const [eRes, lRes, spRes, mtRes, matRes] = await Promise.allSettled([
+    const [eRes, lRes, spRes, mtRes, matRes, supRes] = await Promise.allSettled([
       api.get(`/fleet/projects/${projectId}/equipment`),
       api.get(`/fleet/projects/${projectId}/logs`),
       api.get(`/fleet/projects/${projectId}/spare-parts`),
       api.get(`/fleet/projects/${projectId}/maintenance`),
       api.get(`/inventory/projects/${projectId}/materials`),
+      api.get('/inventory/masters/vendors', { params: { activeOnly: true, limit: 100 } }),
     ]);
     const list: EquipmentRow[] = eRes.status === 'fulfilled' ? eRes.value.data?.data || [] : [];
     setEquipment(list);
@@ -158,6 +161,7 @@ export function FleetPage() {
     setSpareParts(spRes.status === 'fulfilled' ? spRes.value.data?.data || [] : []);
     setMaintHistory(mtRes.status === 'fulfilled' ? mtRes.value.data?.data || [] : []);
     setFuelMats(matRes.status === 'fulfilled' ? matRes.value.data?.data || [] : []);
+    setSuppliers(supRes.status === 'fulfilled' ? supRes.value.data?.data || [] : []);
 
     if (list.length > 0) {
       if (!logForm.equipmentId) setLogForm((f) => ({ ...f, equipmentId: list[0].id }));
@@ -185,6 +189,7 @@ export function FleetPage() {
         ...eqForm,
         brand: eqForm.brand || null,
         registrationNumber: eqForm.registrationNumber || null,
+        vendorId: eqForm.vendorId || null,
         hourlyRate: Number(eqForm.hourlyRate) || 0,
         serviceIntervalHours: Number(eqForm.serviceIntervalHours) || 250,
       });
@@ -197,6 +202,7 @@ export function FleetPage() {
         registrationNumber: '',
         meterType: 'HOURS',
         ownership: 'OWNED',
+        vendorId: '',
         hourlyRate: '1800',
         serviceIntervalHours: '250',
       });
@@ -472,15 +478,19 @@ export function FleetPage() {
                         <input aria-label="Downtime hours" type="number" step="0.5" value={logForm.downtimeHours} onChange={(e) => setLogForm({ ...logForm, downtimeHours: e.target.value })} className="w-1/2 min-h-[44px] px-2 py-2 rounded-lg border border-slate-300 text-sm" />
                       </div>
                     </div>
-                    <div>
-                      <label htmlFor="fl-fmat" className="block text-xs font-semibold text-slate-700 mb-1">Deduct Fuel from Store</label>
-                      <select id="fl-fmat" value={logForm.fuelMaterialId} onChange={(e) => setLogForm({ ...logForm, fuelMaterialId: e.target.value })} className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-xs">
-                        <option value="">Manual Fuel Only (No Store Deduction)</option>
-                        {fuelMats.map((m) => (
-                          <option key={m.id} value={m.id}>{m.code} — {m.name} ({m.remainingQty ?? m.currentStock} {m.unit})</option>
-                        ))}
-                      </select>
-                    </div>
+                    <SearchableSelect
+                      id="fl-fmat"
+                      label="Deduct Fuel from Store"
+                      placeholder="Manual fuel (no store deduction)..."
+                      value={logForm.fuelMaterialId}
+                      onChange={(val) => setLogForm({ ...logForm, fuelMaterialId: val })}
+                      options={fuelMats.map((m) => ({
+                        value: m.id,
+                        code: m.code,
+                        label: m.name,
+                        subtitle: `${m.remainingQty ?? m.currentStock} ${m.unit}`,
+                      }))}
+                    />
                     <div>
                       <label htmlFor="fl-fuel" className="block text-xs font-semibold text-slate-700 mb-1">Fuel (Litres)</label>
                       <input id="fl-fuel" type="number" step="0.5" value={logForm.fuelLitres} onChange={(e) => setLogForm({ ...logForm, fuelLitres: e.target.value })} className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 text-sm" />
@@ -576,6 +586,19 @@ export function FleetPage() {
                   <option value="RENTED">Rented / Hired</option>
                 </select>
               </div>
+              <SearchableSelect
+                id="eq-sup"
+                label="Supplier"
+                placeholder="Optional supplier..."
+                value={eqForm.vendorId}
+                onChange={(val) => setEqForm({ ...eqForm, vendorId: val })}
+                options={suppliers.map((s) => ({
+                  value: s.id,
+                  code: s.vendorCode || undefined,
+                  label: s.name,
+                  subtitle: s.supplierType?.replace(/_/g, ' ') || undefined,
+                }))}
+              />
               <div>
                 <label htmlFor="eq-rate" className="block text-xs font-semibold text-slate-700 mb-1">Hourly Rate (₹)</label>
                 <input id="eq-rate" type="number" value={eqForm.hourlyRate} onChange={(e) => setEqForm({ ...eqForm, hourlyRate: e.target.value })} className="w-full min-h-[44px] px-2 py-2 rounded-lg border border-slate-300 text-xs" />

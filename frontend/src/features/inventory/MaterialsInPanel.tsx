@@ -332,7 +332,7 @@ export function MaterialsInPanel({
     setError('');
     setSuccess('');
     if (!vendorId) {
-      setError('Select a Vendor before submitting.');
+      setError('Select a Supplier before submitting.');
       return;
     }
     const validLines = lines.filter((l) => l.materialId && Number(l.deliveredQty) > 0);
@@ -491,9 +491,9 @@ export function MaterialsInPanel({
           </div>
 
           <SearchableSelect
-            label="Vendor / Supplier"
+            label="Supplier"
             required
-            placeholder="Search vendor name, GSTIN, code..."
+            placeholder="Search supplier name, GSTIN, code..."
             value={vendorId}
             onChange={(val) => setVendorId(val)}
             onSearch={searchVendors}
@@ -636,7 +636,7 @@ export function MaterialsInPanel({
                             subtitle: [
                               m.category,
                               m.unit,
-                              m.suppliedBySelectedVendor ? 'Mapped to Vendor' : '',
+                              m.suppliedBySelectedVendor ? 'Mapped to Supplier' : '',
                               canSeeValuation && displayRate ? `₹${displayRate}/${m.unit}` : '',
                             ]
                               .filter(Boolean)
@@ -823,7 +823,7 @@ export function MaterialsInPanel({
                 <tr className="bg-slate-50 border-b border-slate-200 uppercase text-slate-700">
                   <th className="p-3">GRN #</th>
                   <th className="p-3">Date</th>
-                  <th className="p-3">Vendor</th>
+                  <th className="p-3">Supplier</th>
                   <th className="p-3">Destination</th>
                   <th className="p-3">Items</th>
                   <th className="p-3 text-right">Total Invoice</th>

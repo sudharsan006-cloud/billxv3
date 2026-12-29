@@ -14,6 +14,7 @@ const router = Router();
 const createExpenseSchema = z.object({
   boqItemId: z.string().uuid().optional().nullable(),
   vendorId: z.string().uuid().optional().nullable(),
+  materialId: z.string().uuid().optional().nullable(),
   expenseType: z.enum([
     'MATERIAL',
     'MANPOWER',
@@ -26,6 +27,11 @@ const createExpenseSchema = z.object({
   ]),
   category: z.string().min(2).max(100),
   description: z.string().max(400).optional().nullable(),
+  quantity: z.coerce.number().min(0).optional().nullable(),
+  unit: z.string().max(20).optional().nullable(),
+  taxableAmount: z.coerce.number().min(0).optional().nullable(),
+  gstRate: z.coerce.number().min(0).max(100).optional().nullable(),
+  gstAmount: z.coerce.number().min(0).optional().nullable(),
   amount: z.coerce.number().positive(),
   expenseDate: z.string(),
   dueDate: z.string().optional().nullable(),
@@ -51,7 +57,8 @@ router.get(
         orderBy: { expenseDate: 'desc' },
         include: {
           boqItem: { select: { itemCode: true, description: true } },
-          vendor: { select: { id: true, name: true } },
+          vendor: { select: { id: true, vendorCode: true, name: true, vendorType: true } },
+          material: { select: { id: true, code: true, name: true, unit: true, category: true } },
         },
       }),
     ]);
@@ -123,11 +130,22 @@ router.post(
 
     if (body.vendorId) {
       const vendor = await prisma.vendor.findFirst({
-        where: { id: body.vendorId, projectId },
+        where: { id: body.vendorId, isActive: true, OR: [{ projectId }, { projectId: null }] },
         select: { id: true },
       });
       if (!vendor) {
-        res.status(400).json({ success: false, error: 'Selected vendor does not belong to this project.' });
+        res.status(400).json({ success: false, error: 'Selected vendor does not belong to this project or is inactive.' });
+        return;
+      }
+    }
+
+    if (body.materialId) {
+      const material = await prisma.material.findFirst({
+        where: { id: body.materialId, isActive: true, OR: [{ projectId }, { projectId: null }] },
+        select: { id: true },
+      });
+      if (!material) {
+        res.status(400).json({ success: false, error: 'Selected material is inactive or out of project scope.' });
         return;
       }
     }
@@ -137,15 +155,26 @@ router.post(
         projectId,
         boqItemId: body.boqItemId || null,
         vendorId: body.vendorId || null,
+        materialId: body.materialId || null,
         expenseType: body.expenseType as ExpenseType,
         category: body.category,
         description: body.description || null,
+        quantity: body.quantity ?? null,
+        unit: body.unit || null,
+        taxableAmount: body.taxableAmount ?? null,
+        gstRate: body.gstRate ?? null,
+        gstAmount: body.gstAmount ?? null,
         amount: body.amount,
         expenseDate: new Date(body.expenseDate),
         dueDate: body.dueDate ? new Date(body.dueDate) : null,
         invoiceNumber: body.invoiceNumber || null,
         paymentStatus: body.paymentStatus as PaymentStatus,
         recordedById: req.auth!.userId,
+      },
+      include: {
+        boqItem: { select: { itemCode: true, description: true } },
+        vendor: { select: { id: true, vendorCode: true, name: true, vendorType: true } },
+        material: { select: { id: true, code: true, name: true, unit: true, category: true } },
       },
     });
 

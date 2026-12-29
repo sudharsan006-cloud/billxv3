@@ -5,6 +5,9 @@ export interface LedgerEntryLike {
   projectId?: string | null;
   fromProjectId?: string | null;
   toProjectId?: string | null;
+  warehouseId?: string | null;
+  sourceWarehouseId?: string | null;
+  destinationWarehouseId?: string | null;
   movementType: StockMovementType | string;
   quantityDelta: number | string | { toString(): string };
   unitRate?: number | string | { toString(): string };
@@ -17,7 +20,9 @@ export interface StockSummary {
   openingQty: number;
   receivedQty: number;
   issuedQty: number;
+  actualConsumedQty: number;
   returnedQty: number;
+  purchaseReturnQty: number;
   wastedQty: number;
   transferredInQty: number;
   transferredOutQty: number;
@@ -33,6 +38,7 @@ export interface CompanyMaterialPoolSummary {
   companyPurchasedQty: number;
   totalAllocatedOutQty: number;
   returnedToCompanyQty: number;
+  purchaseReturnQty: number;
   companyReconciledDelta: number;
   companyRemainingQty: number;
   avgUnitRate: number;
@@ -81,6 +87,8 @@ export function normalizeLedgerDelta(movementType: StockMovementType, quantity: 
     case StockMovementType.RETURN:
       return r3(abs);
     case StockMovementType.SITE_ISSUE:
+    case StockMovementType.CONSUMPTION:
+    case StockMovementType.PURCHASE_RETURN:
     case StockMovementType.WASTE:
       return r3(-abs);
     case StockMovementType.TRANSFER:
@@ -94,7 +102,9 @@ export function computeStockSummary(entries: LedgerEntryLike[]): StockSummary {
   let openingQty = 0;
   let receivedQty = 0;
   let issuedQty = 0;
+  let actualConsumedQty = 0;
   let returnedQty = 0;
+  let purchaseReturnQty = 0;
   let wastedQty = 0;
   let transferredInQty = 0;
   let transferredOutQty = 0;
@@ -128,8 +138,15 @@ export function computeStockSummary(entries: LedgerEntryLike[]): StockSummary {
       case 'RETURN':
         returnedQty += Math.max(0, delta);
         break;
+      case 'PURCHASE_RETURN':
+        purchaseReturnQty += Math.abs(delta);
+        break;
       case 'SITE_ISSUE':
         issuedQty += Math.abs(delta);
+        totalIssuedCost += cost;
+        break;
+      case 'CONSUMPTION':
+        actualConsumedQty += Math.abs(delta);
         totalIssuedCost += cost;
         break;
       case 'WASTE':
@@ -152,14 +169,16 @@ export function computeStockSummary(entries: LedgerEntryLike[]): StockSummary {
   }
 
   const avgUnitRate = inboundQty > 0 ? r2(inboundValue / inboundQty) : 0;
-  const issuedPlusWasted = issuedQty + wastedQty;
+  const issuedPlusWasted = issuedQty + actualConsumedQty + wastedQty;
   const wastePct = issuedPlusWasted > 0 ? r2((wastedQty / issuedPlusWasted) * 100) : 0;
 
   return {
     openingQty: r3(openingQty),
     receivedQty: r3(receivedQty),
     issuedQty: r3(issuedQty),
+    actualConsumedQty: r3(actualConsumedQty),
     returnedQty: r3(returnedQty),
+    purchaseReturnQty: r3(purchaseReturnQty),
     wastedQty: r3(wastedQty),
     transferredInQty: r3(transferredInQty),
     transferredOutQty: r3(transferredOutQty),
@@ -180,6 +199,7 @@ export function computeCompanyPoolSummary(entries: LedgerEntryLike[]): CompanyMa
   let purchasedVal = 0;
   let allocatedOut = 0;
   let returnedToCompany = 0;
+  let purchaseReturnQty = 0;
   let reconciled = 0;
 
   for (const e of entries) {
@@ -198,6 +218,8 @@ export function computeCompanyPoolSummary(entries: LedgerEntryLike[]): CompanyMa
       if (cond !== 'DAMAGED' && cond !== 'REJECTED') {
         returnedToCompany += qty;
       }
+    } else if (!e.projectId && e.movementType === 'PURCHASE_RETURN') {
+      purchaseReturnQty += qty;
     } else if (e.movementType === 'TRANSFER') {
       if (!e.fromProjectId && e.toProjectId) allocatedOut += qty;
       else if (e.fromProjectId && !e.toProjectId) returnedToCompany += qty;
@@ -206,11 +228,12 @@ export function computeCompanyPoolSummary(entries: LedgerEntryLike[]): CompanyMa
     }
   }
 
-  const companyRemainingQty = r3(purchased - allocatedOut + returnedToCompany + reconciled);
+  const companyRemainingQty = r3(purchased - allocatedOut + returnedToCompany - purchaseReturnQty + reconciled);
   return {
     companyPurchasedQty: r3(purchased),
     totalAllocatedOutQty: r3(allocatedOut),
     returnedToCompanyQty: r3(returnedToCompany),
+    purchaseReturnQty: r3(purchaseReturnQty),
     companyReconciledDelta: r3(reconciled),
     companyRemainingQty,
     avgUnitRate: purchased > 0 ? r2(purchasedVal / purchased) : 0,
@@ -230,6 +253,7 @@ export function computeProjectPoolMaterialSummary(
   let siteReceivedQty = 0;
   let consumedQty = 0;
   let returnedQty = 0;
+  let purchaseReturnQty = 0;
   let wastedQty = 0;
   let transferredInQty = 0;
   let transferredOutQty = 0;
@@ -255,10 +279,14 @@ export function computeProjectPoolMaterialSummary(
         if (e.projectId === projectId) directReceivedQty += absQty;
         break;
       case 'SITE_ISSUE':
+      case 'CONSUMPTION':
         if (e.projectId === projectId) consumedQty += absQty;
         break;
       case 'RETURN':
         if (e.projectId === projectId || e.fromProjectId === projectId) returnedQty += absQty;
+        break;
+      case 'PURCHASE_RETURN':
+        if (e.projectId === projectId) purchaseReturnQty += absQty;
         break;
       case 'WASTE':
         if (e.projectId === projectId) wastedQty += absQty;
@@ -275,7 +303,14 @@ export function computeProjectPoolMaterialSummary(
 
   const receivedQty = r3(directReceivedQty + siteReceivedQty);
   const remainingQty = r3(
-    receivedQty + transferredInQty - consumedQty - returnedQty - wastedQty - transferredOutQty + reconciledDelta
+    receivedQty +
+      transferredInQty -
+      consumedQty -
+      returnedQty -
+      purchaseReturnQty -
+      wastedQty -
+      transferredOutQty +
+      reconciledDelta
   );
   const deliveryDiscrepancyQty = allocatedQty > 0 ? r3(allocatedQty - siteReceivedQty) : 0;
 
@@ -290,6 +325,69 @@ export function computeProjectPoolMaterialSummary(
     deliveryDiscrepancyQty,
     hasDiscrepancyAlert: Math.abs(deliveryDiscrepancyQty) > 0.001,
   };
+}
+
+/**
+ * Computes physical stock balance for a single warehouse without inverting central allocations.
+ */
+export function computeWarehouseStock(
+  entries: LedgerEntryLike[],
+  warehouseId: string,
+  defaultWarehouseId?: string | null
+): number {
+  let whBalance = 0;
+
+  for (const e of entries) {
+    if (e.isReversed || e.movementType === 'REVERSAL') continue;
+
+    const delta = Number(e.quantityDelta) || 0;
+    const abs = Math.abs(delta);
+    const poolFallbackWh = !e.projectId ? defaultWarehouseId || null : null;
+    const allocSourceWh =
+      e.sourceWarehouseId ||
+      e.warehouseId ||
+      (!e.fromProjectId ? defaultWarehouseId || null : null);
+    const effectiveSourceWh = e.warehouseId || poolFallbackWh;
+
+    switch (e.movementType) {
+      case 'OPENING':
+      case 'GRN_RECEIPT':
+        if (effectiveSourceWh === warehouseId) whBalance += abs;
+        break;
+      case 'SITE_RECEIPT':
+        if ((e.destinationWarehouseId || e.warehouseId) === warehouseId) whBalance += abs;
+        break;
+      case 'ALLOCATE':
+        if (allocSourceWh === warehouseId) whBalance -= abs;
+        break;
+      case 'RETURN': {
+        const cond = (e.condition || '').toUpperCase();
+        const isUsableReturn = cond !== 'DAMAGED' && cond !== 'REJECTED';
+        const targetWh = e.destinationWarehouseId || (!e.toProjectId ? defaultWarehouseId || null : null);
+        if (isUsableReturn && targetWh === warehouseId) {
+          whBalance += abs;
+        } else if (e.warehouseId === warehouseId && e.destinationWarehouseId !== warehouseId && e.projectId) {
+          whBalance -= abs;
+        }
+        break;
+      }
+      case 'TRANSFER':
+        if (e.destinationWarehouseId === warehouseId) whBalance += abs;
+        if (allocSourceWh === warehouseId) whBalance -= abs;
+        break;
+      case 'SITE_ISSUE':
+      case 'CONSUMPTION':
+      case 'PURCHASE_RETURN':
+      case 'WASTE':
+        if (effectiveSourceWh === warehouseId) whBalance -= abs;
+        break;
+      case 'RECONCILIATION_ADJ':
+        if (effectiveSourceWh === warehouseId) whBalance += delta;
+        break;
+    }
+  }
+
+  return r3(whBalance);
 }
 
 export function computeProjectTransferTotals(entries: LedgerEntryLike[], projectId: string) {

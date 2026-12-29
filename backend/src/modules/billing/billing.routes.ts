@@ -85,7 +85,16 @@ function toExportPayload(bill: {
   netPayable: unknown;
   certifiedAmount: unknown;
   paidAmount: unknown;
-  project: { code: string; name: string; clientName: string | null; workOrderNumber: string | null };
+  project: {
+    code: string;
+    name: string;
+    clientName: string | null;
+    contractNumber?: string | null;
+    projectLead?: string | null;
+    contactMobile?: string | null;
+    contactEmail?: string | null;
+    workOrderNumber: string | null;
+  };
   contract: { contractNumber: string | null; organization: { name: string } };
   items: Array<{
     qtyUptoPrev: unknown;
@@ -190,7 +199,19 @@ router.get(
     const bill = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
       include: {
-        project: { select: { id: true, code: true, name: true, clientName: true, workOrderNumber: true } },
+        project: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            clientName: true,
+            contractNumber: true,
+            projectLead: true,
+            contactMobile: true,
+            contactEmail: true,
+            workOrderNumber: true,
+          },
+        },
         contract: { include: { organization: true } },
         items: {
           include: {
@@ -675,7 +696,18 @@ router.get(
     const bill = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
       include: {
-        project: { select: { code: true, name: true, clientName: true, workOrderNumber: true } },
+        project: {
+          select: {
+            code: true,
+            name: true,
+            clientName: true,
+            contractNumber: true,
+            projectLead: true,
+            contactMobile: true,
+            contactEmail: true,
+            workOrderNumber: true,
+          },
+        },
         contract: { include: { organization: { select: { name: true } } } },
         items: { include: { boqItem: true } },
       },
@@ -708,7 +740,18 @@ router.get(
     const bill = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
       include: {
-        project: { select: { code: true, name: true, clientName: true, workOrderNumber: true } },
+        project: {
+          select: {
+            code: true,
+            name: true,
+            clientName: true,
+            contractNumber: true,
+            projectLead: true,
+            contactMobile: true,
+            contactEmail: true,
+            workOrderNumber: true,
+          },
+        },
         contract: { include: { organization: { select: { name: true } } } },
         items: { include: { boqItem: true } },
       },

@@ -4,10 +4,11 @@ import {
   PurchaseOrderStatus,
   RequisitionStatus,
   StockMovementType,
+  UserRole,
 } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, requireProjectScope } from '../../middleware/rbac';
+import { authorize, authorizeAny, requireProjectScope } from '../../middleware/rbac';
 import {
   isDifferentProjectRecord,
   sendClientSyncProjectConflict,
@@ -86,6 +87,7 @@ const poSchema = z.object({
   warehouseId: z.string().uuid().optional().nullable(),
   orderDate: z.string(),
   expectedDate: z.string().optional().nullable(),
+  paymentTerms: z.string().max(150).optional().nullable(),
   taxMode: z.enum(['INTRA_STATE', 'INTER_STATE']).default('INTRA_STATE'),
   remarks: z.string().max(500).optional().nullable(),
   items: z
@@ -112,17 +114,21 @@ const grnSchema = z.object({
   challanNo: z.string().max(60).optional().nullable(),
   taxMode: z.enum(['INTRA_STATE', 'INTER_STATE']).default('INTRA_STATE'),
   notes: z.string().max(500).optional().nullable(),
+  attachments: z.array(z.string().max(500)).optional().nullable(),
   items: z
     .array(
       z.object({
         materialId: z.string().uuid(),
+        poItemId: z.string().uuid().optional().nullable(),
         orderedQty: z.coerce.number().min(0).default(0),
         deliveredQty: z.coerce.number().positive(),
         acceptedQty: z.coerce.number().min(0),
         rejectedQty: z.coerce.number().min(0).default(0),
+        shortageQty: z.coerce.number().min(0).default(0),
         unitRate: z.coerce.number().min(0),
         gstRate: z.coerce.number().min(0).max(100).default(0),
         batchNo: z.string().max(80).optional().nullable(),
+        discrepancyNotes: z.string().max(300).optional().nullable(),
         remarks: z.string().max(300).optional().nullable(),
       })
     )
@@ -133,12 +139,22 @@ const stockMovementSchema = z.object({
   materialId: z.string().uuid(),
   boqItemId: z.string().uuid().optional().nullable(),
   warehouseId: z.string().uuid().optional().nullable(),
+  vendorId: z.string().uuid().optional().nullable(),
   reportId: z.string().uuid().optional().nullable(),
-  movementType: z.enum(['SITE_RECEIPT', 'SITE_ISSUE', 'RETURN', 'WASTE']),
+  movementType: z.enum([
+    'SITE_RECEIPT',
+    'SITE_ISSUE',
+    'CONSUMPTION',
+    'RETURN',
+    'WASTE',
+    'PURCHASE_RETURN',
+    'RECONCILIATION_ADJ',
+  ]),
   quantity: z.coerce.number().positive(),
   unitRate: z.coerce.number().min(0).optional(),
   voucherNumber: z.string().max(60).optional().nullable(),
   condition: z.string().max(40).optional().nullable(),
+  reasonCode: z.string().max(60).optional().nullable(),
   recipientName: z.string().max(150).optional().nullable(),
   occurredAt: z.string().optional().nullable(),
   remarks: z.string().max(300).optional().nullable(),
@@ -155,7 +171,21 @@ const bulkStockMovementSchema = z.object({
 
 const reconcileSchema = z.object({
   materialId: z.string().uuid(),
+  warehouseId: z.string().uuid().optional().nullable(),
+  reasonCode: z.string().max(60).optional().nullable(),
   physicalCount: z.coerce.number().min(0),
+  remarks: z.string().max(300).optional().nullable(),
+});
+
+const purchaseReturnSchema = z.object({
+  vendorId: z.string().uuid(),
+  materialId: z.string().uuid(),
+  warehouseId: z.string().uuid().optional().nullable(),
+  grnNumber: z.string().max(60).optional().nullable(),
+  voucherNumber: z.string().max(60).optional().nullable(),
+  quantity: z.coerce.number().positive(),
+  unitRate: z.coerce.number().min(0).optional(),
+  reasonCode: z.string().min(2).max(60).default('DAMAGED_ON_RECEIPT'),
   remarks: z.string().max(300).optional().nullable(),
 });
 
@@ -166,11 +196,13 @@ const reconcileSchema = z.object({
 router.get(
   '/projects/:projectId/vendors',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_READ),
+  authorizeAny(PERMISSIONS.SUPPLIER_READ, PERMISSIONS.INVENTORY_READ),
   requireProjectScope('projectId'),
   async (req, res) => {
+    const activeOnly = req.query.activeOnly !== 'false';
     const vendors = await prisma.vendor.findMany({
       where: {
+        ...(activeOnly ? { isActive: true } : {}),
         OR: [{ projectId: req.params.projectId }, { projectId: null }],
       },
       orderBy: { name: 'asc' },
@@ -182,7 +214,7 @@ router.get(
 router.post(
   '/projects/:projectId/vendors',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  authorizeAny(PERMISSIONS.INVENTORY_REQ_PO, PERMISSIONS.SUPPLIER_MANAGE),
   requireProjectScope('projectId'),
   validate({ body: vendorSchema }),
   async (req, res) => {
@@ -225,10 +257,20 @@ router.get(
   requireProjectScope('projectId'),
   async (req, res) => {
     const projectId = req.params.projectId;
+    const includeInactive = req.query.activeOnly === 'false';
     const materials = await prisma.material.findMany({
       where: {
         OR: [
-          { projectId },
+          { projectId, ...(includeInactive ? {} : { isActive: true }) },
+          ...(includeInactive
+            ? []
+            : [
+                {
+                  projectId,
+                  isActive: false,
+                  stockLedger: { some: { projectId } },
+                },
+              ]),
           {
             projectId: null,
             stockLedger: {
@@ -292,6 +334,7 @@ router.get(
         hsnCode: m.hsnCode,
         defaultWarehouseId: m.defaultWarehouseId,
         isCompanyPool,
+        isActive: m.isActive,
         standardRate: redact ? null : Number(m.standardRate),
         reorderLevel,
         boqItem: m.boqItem,
@@ -300,6 +343,9 @@ router.get(
         totalIssuedCost: redact ? null : summary.totalIssuedCost,
         totalWastedCost: redact ? null : summary.totalWastedCost,
         ...poolSummary,
+        actualConsumedQty: summary.actualConsumedQty,
+        issuedQty: summary.issuedQty,
+        purchaseReturnQty: summary.purchaseReturnQty,
         ...transferTotals,
         currentStock,
         lowStock: currentStock <= reorderLevel,
@@ -476,7 +522,7 @@ router.get(
 router.post(
   '/projects/:projectId/requisitions',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  authorizeAny(PERMISSIONS.INVENTORY_REQ_PO, PERMISSIONS.INVENTORY_GRN_ISSUE, PERMISSIONS.INVENTORY_MANAGE),
   requireProjectScope('projectId'),
   validate({ body: requisitionSchema }),
   async (req, res) => {
@@ -491,7 +537,7 @@ router.post(
 
     const matIds = Array.from(new Set(body.items.map((i) => i.materialId)));
     const foundMats = await prisma.material.findMany({
-      where: { id: { in: matIds }, OR: [{ projectId }, { projectId: null }] },
+      where: { id: { in: matIds }, isActive: true, OR: [{ projectId }, { projectId: null }] },
       select: { id: true },
     });
     if (foundMats.length !== matIds.length) {
@@ -540,7 +586,7 @@ router.post(
 router.patch(
   '/projects/:projectId/requisitions/:reqId/status',
   authenticate,
-  authorize(PERMISSIONS.INVENTORY_REQ_PO),
+  authorize(PERMISSIONS.INVENTORY_APPROVE),
   requireProjectScope('projectId'),
   validate({ body: z.object({ status: z.enum(['APPROVED', 'REJECTED']) }) }),
   async (req, res) => {
@@ -548,6 +594,13 @@ router.patch(
     const existing = await prisma.purchaseRequisition.findFirst({ where: { id: reqId, projectId } });
     if (!existing) {
       res.status(404).json({ success: false, error: 'Requisition not found.' });
+      return;
+    }
+    if (existing.requestedById === req.auth!.userId && req.auth!.role !== UserRole.ADMIN) {
+      res.status(403).json({
+        success: false,
+        error: 'Segregation of duties: requisition creator cannot approve their own request.',
+      });
       return;
     }
     if (existing.status === RequisitionStatus.ORDERED || existing.status === RequisitionStatus.REJECTED) {
@@ -573,7 +626,22 @@ router.patch(
 
     const updated = await prisma.purchaseRequisition.update({
       where: { id: reqId },
-      data: { status: req.body.status as RequisitionStatus },
+      data: {
+        status: req.body.status as RequisitionStatus,
+        ...(req.body.status === 'APPROVED'
+          ? { approvedById: req.auth!.userId, approvedAt: new Date() }
+          : {}),
+      },
+    });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: `REQUISITION_${req.body.status}`,
+      resourceType: 'PurchaseRequisition',
+      resourceId: reqId,
+      status: 'SUCCESS',
+      req,
     });
     res.json({ success: true, data: updated });
   }
@@ -637,11 +705,11 @@ router.post(
     }
 
     const vendor = await prisma.vendor.findFirst({
-      where: { id: body.vendorId, OR: [{ projectId }, { projectId: null }] },
+      where: { id: body.vendorId, isActive: true, OR: [{ projectId }, { projectId: null }] },
       select: { id: true },
     });
     if (!vendor) {
-      res.status(404).json({ success: false, error: 'Selected vendor not found.' });
+      res.status(404).json({ success: false, error: 'Selected active supplier not found.' });
       return;
     }
 
@@ -663,15 +731,18 @@ router.post(
         res.status(404).json({ success: false, error: 'Referenced purchase requisition not found in project.' });
         return;
       }
-      if (reqRec.status === RequisitionStatus.REJECTED) {
-        res.status(400).json({ success: false, error: 'Cannot create PO from a REJECTED requisition.' });
+      if (reqRec.status !== RequisitionStatus.APPROVED) {
+        res.status(400).json({
+          success: false,
+          error: `Purchase Requisition must be APPROVED before generating a PO (current: ${reqRec.status}).`,
+        });
         return;
       }
     }
 
     const matIds = Array.from(new Set(body.items.map((i) => i.materialId)));
     const foundMats = await prisma.material.findMany({
-      where: { id: { in: matIds }, OR: [{ projectId }, { projectId: null }] },
+      where: { id: { in: matIds }, isActive: true, OR: [{ projectId }, { projectId: null }] },
       select: { id: true, code: true, name: true, unit: true, defaultGstRate: true },
     });
     if (foundMats.length !== matIds.length) {
@@ -716,6 +787,7 @@ router.post(
           requisitionId: body.requisitionId || null,
           orderDate: orderDt,
           expectedDate: body.expectedDate ? new Date(body.expectedDate) : null,
+          paymentTerms: body.paymentTerms || null,
           status: PurchaseOrderStatus.ISSUED,
           taxMode: body.taxMode,
           taxableAmount: Math.round(poTaxable * 100) / 100,
@@ -750,6 +822,43 @@ router.post(
     });
 
     res.status(201).json({ success: true, data: created });
+  }
+);
+
+router.patch(
+  '/projects/:projectId/purchase-orders/:poId/cancel',
+  authenticate,
+  authorizeAny(PERMISSIONS.INVENTORY_APPROVE, PERMISSIONS.INVENTORY_REQ_PO),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const { projectId, poId } = req.params;
+    const po = await prisma.purchaseOrder.findFirst({
+      where: { id: poId, projectId },
+      include: { grns: { where: { status: 'POSTED' }, select: { id: true } } },
+    });
+    if (!po) {
+      res.status(404).json({ success: false, error: 'Purchase Order not found in project.' });
+      return;
+    }
+    if (po.grns.length > 0 || po.status === PurchaseOrderStatus.COMPLETED) {
+      res.status(400).json({ success: false, error: 'Cannot cancel a Purchase Order with posted GRNs or COMPLETED status.' });
+      return;
+    }
+    const updated = await prisma.purchaseOrder.update({
+      where: { id: po.id },
+      data: { status: PurchaseOrderStatus.CANCELLED },
+    });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'PO_CANCEL',
+      resourceType: 'PurchaseOrder',
+      resourceId: po.id,
+      status: 'SUCCESS',
+      req,
+    });
+    res.json({ success: true, data: updated });
   }
 );
 
@@ -825,11 +934,11 @@ router.post(
     }
 
     const vendor = await prisma.vendor.findFirst({
-      where: { id: body.vendorId, OR: [{ projectId }, { projectId: null }] },
+      where: { id: body.vendorId, isActive: true, OR: [{ projectId }, { projectId: null }] },
       select: { id: true },
     });
     if (!vendor) {
-      res.status(404).json({ success: false, error: 'Selected vendor not found.' });
+      res.status(404).json({ success: false, error: 'Selected active supplier not found.' });
       return;
     }
 
@@ -862,7 +971,7 @@ router.post(
 
     const matIds = Array.from(new Set(body.items.map((i) => i.materialId)));
     const foundMats = await prisma.material.findMany({
-      where: { id: { in: matIds }, OR: [{ projectId }, { projectId: null }] },
+      where: { id: { in: matIds }, isActive: true, OR: [{ projectId }, { projectId: null }] },
       select: { id: true, code: true, name: true, unit: true, defaultGstRate: true },
     });
     if (foundMats.length !== matIds.length) {
@@ -934,6 +1043,7 @@ router.post(
       grnTotal += calc.totalAmount;
       return {
         materialId: item.materialId,
+        poItemId: item.poItemId || null,
         itemCodeSnapshot: mat.code,
         descriptionSnapshot: mat.name,
         unitSnapshot: mat.unit,
@@ -941,6 +1051,7 @@ router.post(
         deliveredQty: item.deliveredQty,
         acceptedQty: item.acceptedQty,
         rejectedQty: item.rejectedQty,
+        shortageQty: item.shortageQty ?? Math.max(0, item.orderedQty - item.deliveredQty),
         qualityStatus: determineGrnQualityStatus(item.deliveredQty, item.acceptedQty, item.rejectedQty),
         unitRate: item.unitRate,
         gstRate: item.gstRate,
@@ -948,6 +1059,7 @@ router.post(
         gstAmount: calc.gstAmount,
         totalAmount: calc.totalAmount,
         batchNo: item.batchNo || null,
+        discrepancyNotes: item.discrepancyNotes || null,
         remarks: item.remarks || null,
       };
     });
@@ -973,6 +1085,7 @@ router.post(
           status: 'POSTED',
           verifiedById: req.auth!.userId,
           notes: body.notes || null,
+          attachments: body.attachments || undefined,
           items: { create: grnItemCreates },
         },
         include: { items: true },
@@ -987,6 +1100,7 @@ router.post(
             data: {
               projectId,
               warehouseId: body.warehouseId || null,
+              vendorId: body.vendorId,
               materialId: item.materialId,
               movementType: StockMovementType.GRN_RECEIPT,
               voucherNumber: grn.grnNumber,
@@ -1175,6 +1289,7 @@ router.post(
     const material = await prisma.material.findFirst({
       where: {
         id: body.materialId,
+        isActive: true,
         OR: [{ projectId }, { projectId: null }],
       },
       include: {
@@ -1227,6 +1342,8 @@ router.post(
 
     const reducesProjectStock =
       movementType === StockMovementType.SITE_ISSUE ||
+      movementType === StockMovementType.CONSUMPTION ||
+      movementType === StockMovementType.PURCHASE_RETURN ||
       movementType === StockMovementType.WASTE ||
       (isCompanyPool && movementType === StockMovementType.RETURN);
 
@@ -1252,6 +1369,7 @@ router.post(
       data: {
         projectId,
         warehouseId: body.warehouseId || null,
+        vendorId: body.vendorId || null,
         fromProjectId: isCompanyPool && movementType === StockMovementType.RETURN ? projectId : null,
         toProjectId: isUsablePoolReturn ? null : undefined,
         materialId: body.materialId,
@@ -1260,6 +1378,7 @@ router.post(
         movementType,
         voucherNumber: body.voucherNumber || null,
         condition: body.condition || null,
+        reasonCode: body.reasonCode || null,
         recipientName: body.recipientName || null,
         quantityDelta: delta,
         unitRate,
@@ -1320,9 +1439,26 @@ router.post(
       }
     }
 
+    const syncIds = body.items.map((i) => i.clientSyncId).filter(Boolean) as string[];
+    const existingSyncMap = new Map<string, any>();
+    if (syncIds.length > 0 && prisma.materialStockLedger.findMany) {
+      const existingRows = await prisma.materialStockLedger.findMany({
+        where: { clientSyncId: { in: syncIds } },
+      });
+      for (const ex of existingRows) {
+        if (ex.clientSyncId) {
+          if (isDifferentProjectRecord(ex.projectId, projectId)) {
+            sendClientSyncProjectConflict(res);
+            return;
+          }
+          existingSyncMap.set(ex.clientSyncId, ex);
+        }
+      }
+    }
+
     const matIds = Array.from(new Set(body.items.map((i) => i.materialId)));
     const materials = await prisma.material.findMany({
-      where: { id: { in: matIds }, OR: [{ projectId }, { projectId: null }] },
+      where: { id: { in: matIds }, isActive: true, OR: [{ projectId }, { projectId: null }] },
       include: {
         stockLedger: {
           where: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
@@ -1370,7 +1506,13 @@ router.post(
         }
         pr.rec += row.quantity;
         simRemaining.set(m.id, (simRemaining.get(m.id) || 0) + row.quantity);
-      } else if (row.movementType === 'SITE_ISSUE' || row.movementType === 'WASTE' || (isPool && row.movementType === 'RETURN')) {
+      } else if (
+        row.movementType === 'SITE_ISSUE' ||
+        row.movementType === 'CONSUMPTION' ||
+        row.movementType === 'PURCHASE_RETURN' ||
+        row.movementType === 'WASTE' ||
+        (isPool && row.movementType === 'RETURN')
+      ) {
         const rem = simRemaining.get(m.id) || 0;
         if (row.quantity > rem + 0.001) {
           res.status(400).json({
@@ -1388,6 +1530,10 @@ router.post(
     const created = await prisma.$transaction(async (tx) => {
       const rows = [];
       for (const row of body.items) {
+        if (row.clientSyncId && existingSyncMap.has(row.clientSyncId)) {
+          rows.push(existingSyncMap.get(row.clientSyncId));
+          continue;
+        }
         const m = matMap.get(row.materialId)!;
         const isPool = m.projectId === null;
         const mType = row.movementType as StockMovementType;
@@ -1404,6 +1550,7 @@ router.post(
             data: {
               projectId,
               warehouseId: row.warehouseId || body.warehouseId || null,
+              vendorId: row.vendorId || null,
               fromProjectId: isPool && mType === StockMovementType.RETURN ? projectId : null,
               toProjectId: isUsablePoolReturn ? null : undefined,
               materialId: m.id,
@@ -1412,6 +1559,7 @@ router.post(
               movementType: mType,
               voucherNumber: row.voucherNumber || body.voucherNumber || null,
               condition: row.condition || null,
+              reasonCode: row.reasonCode || null,
               recipientName: row.recipientName || null,
               quantityDelta: delta,
               unitRate,
@@ -1501,8 +1649,10 @@ router.post(
     const adj = await prisma.materialStockLedger.create({
       data: {
         projectId,
+        warehouseId: body.warehouseId || material.defaultWarehouseId || null,
         materialId: body.materialId,
         movementType: StockMovementType.RECONCILIATION_ADJ,
+        reasonCode: body.reasonCode || 'PHYSICAL_COUNT',
         quantityDelta: variance,
         unitRate: rate,
         taxableAmount: Math.round(Math.abs(variance) * rate * 100) / 100,
@@ -1536,6 +1686,89 @@ router.post(
     });
 
     res.status(201).json({ success: true, variance, data: adj });
+  }
+);
+
+router.post(
+  '/projects/:projectId/purchase-returns',
+  authenticate,
+  authorizeAny(PERMISSIONS.INVENTORY_GRN_ISSUE, PERMISSIONS.INVENTORY_MANAGE),
+  requireProjectScope('projectId'),
+  validate({ body: purchaseReturnSchema }),
+  async (req, res) => {
+    const projectId = req.params.projectId;
+    const body = req.body as z.infer<typeof purchaseReturnSchema>;
+
+    const [vendor, material] = await Promise.all([
+      prisma.vendor.findFirst({ where: { id: body.vendorId, isActive: true, OR: [{ projectId }, { projectId: null }] } }),
+      prisma.material.findFirst({
+        where: { id: body.materialId, isActive: true, OR: [{ projectId }, { projectId: null }] },
+        include: {
+          stockLedger: {
+            where: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
+          },
+        },
+      }),
+    ]);
+    if (!vendor) {
+      res.status(404).json({ success: false, error: 'Active supplier not found in project scope.' });
+      return;
+    }
+    if (!material) {
+      res.status(404).json({ success: false, error: 'Active material not found in project scope.' });
+      return;
+    }
+
+    const isPool = material.projectId === null;
+    const avail = isPool
+      ? computeProjectPoolMaterialSummary(material.stockLedger, projectId).remainingQty
+      : computeStockSummary(material.stockLedger).currentStock;
+
+    if (body.quantity > avail + 0.001) {
+      res.status(400).json({
+        success: false,
+        error: `Insufficient stock to return to supplier: available ${avail} ${material.unit}, requested ${body.quantity}.`,
+      });
+      return;
+    }
+
+    const rate = body.unitRate ?? (computeStockSummary(material.stockLedger).avgUnitRate || Number(material.standardRate));
+    const totalCost = Math.round(body.quantity * rate * 100) / 100;
+    const created = await prisma.materialStockLedger.create({
+      data: {
+        projectId,
+        warehouseId: body.warehouseId || material.defaultWarehouseId || null,
+        vendorId: vendor.id,
+        materialId: material.id,
+        movementType: StockMovementType.PURCHASE_RETURN,
+        voucherNumber: body.voucherNumber || body.grnNumber || null,
+        reasonCode: body.reasonCode,
+        quantityDelta: normalizeLedgerDelta(StockMovementType.PURCHASE_RETURN, body.quantity),
+        unitRate: rate,
+        taxableAmount: totalCost,
+        totalCost,
+        materialCodeSnapshot: material.code,
+        materialNameSnapshot: material.name,
+        unitSnapshot: material.unit,
+        referenceType: 'PURCHASE_RETURN',
+        remarks: body.remarks || `Returned to supplier ${vendor.name} (${body.reasonCode})`,
+        recordedById: req.auth!.userId,
+      },
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId,
+      action: 'PURCHASE_RETURN',
+      resourceType: 'MaterialStockLedger',
+      resourceId: created.id,
+      status: 'SUCCESS',
+      req,
+      metadata: { vendorName: vendor.name, materialCode: material.code, quantity: body.quantity },
+    });
+
+    res.status(201).json({ success: true, data: created });
   }
 );
 

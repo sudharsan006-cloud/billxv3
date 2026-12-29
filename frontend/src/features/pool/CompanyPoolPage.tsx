@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Boxes,
   Truck,
   Users,
   RotateCcw,
-  Plus,
   Wrench,
   CheckCircle2,
   ArrowRightLeft,
@@ -21,7 +21,6 @@ import { FormAlert, StatusBadge } from '../../components/StatusBadge';
 import { SearchableSelect } from '../../components/SearchableSelect';
 import { InventoryDashboardPanel } from '../inventory/InventoryDashboardPanel';
 import { MaterialsInPanel } from '../inventory/MaterialsInPanel';
-import { InventoryMastersPanel } from '../inventory/InventoryMastersPanel';
 import { InventoryReportsPanel } from '../inventory/InventoryReportsPanel';
 import { PoolMachineryActionsPanel, PoolTransfersPanel } from './PoolSubPanels';
 
@@ -114,7 +113,7 @@ export function CompanyPoolPage() {
   const financialRedacted = user?.role === 'STOREKEEPER' && !can('inventory:valuation:read');
 
   const [tab, setTab] = useState<
-    'dashboard' | 'materials' | 'materials-in' | 'transfers' | 'fleet' | 'workers' | 'masters' | 'ledger' | 'reports'
+    'dashboard' | 'materials' | 'materials-in' | 'transfers' | 'fleet' | 'workers' | 'ledger' | 'reports'
   >('materials');
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [materials, setMaterials] = useState<PoolMaterialRow[]>([]);
@@ -130,16 +129,6 @@ export function CompanyPoolPage() {
   const [ledger, setLedger] = useState<PoolLedgerRow[]>([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-
-  const [matForm, setMatForm] = useState({
-    code: '',
-    name: '',
-    category: 'Cement & Steel',
-    unit: 'BAG',
-    standardRate: '',
-    reorderLevel: '50',
-    openingStock: '0',
-  });
 
   const [receiptForm, setReceiptForm] = useState({
     materialId: '',
@@ -237,25 +226,6 @@ export function CompanyPoolPage() {
   useEffect(() => {
     loadAll().catch(() => setError('Failed to load Company Pool data.'));
   }, []);
-
-  const handleCreateMaterial = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setSuccess('');
-    try {
-      await api.post('/pool/materials', {
-        ...matForm,
-        standardRate: Number(matForm.standardRate) || 0,
-        reorderLevel: Number(matForm.reorderLevel) || 0,
-        openingStock: Number(matForm.openingStock) || 0,
-      });
-      setSuccess('Company pool material added.');
-      setMatForm({ code: '', name: '', category: 'Cement & Steel', unit: 'BAG', standardRate: '', reorderLevel: '50', openingStock: '0' });
-      await loadAll();
-    } catch (err: unknown) {
-      setError((err as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to add company material.');
-    }
-  };
 
   const handleReceivePool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -409,9 +379,20 @@ export function CompanyPoolPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">{t('pool.title')}</h1>
-        <p className="text-sm text-slate-600 mt-0.5">{t('pool.subtitle')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">{t('pool.title')}</h1>
+          <p className="text-sm text-slate-600 mt-0.5">{t('pool.subtitle')}</p>
+        </div>
+        {(can('master:read') || can('inventory:read')) && (
+          <Link
+            to="/masters"
+            className="min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-slate-800"
+          >
+            <Database className="w-4 h-4 text-amber-600" aria-hidden="true" />
+            <span>{t('nav.masterData')}</span>
+          </Link>
+        )}
       </div>
 
       {financialRedacted && (
@@ -496,14 +477,6 @@ export function CompanyPoolPage() {
         </button>
         <button
           type="button"
-          onClick={() => setTab('masters')}
-          className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'masters' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
-        >
-          <Database className="w-4 h-4" aria-hidden="true" />
-          <span>{t('pool.mastersTab')}</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setTab('ledger')}
           className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold ${tab === 'ledger' ? 'bg-slate-900 text-white' : 'bg-white border border-slate-300 text-slate-800'}`}
         >
@@ -526,7 +499,6 @@ export function CompanyPoolPage() {
       {tab === 'dashboard' && <InventoryDashboardPanel />}
       {tab === 'materials-in' && <MaterialsInPanel onPosted={loadAll} />}
       {tab === 'transfers' && <PoolTransfersPanel materials={materials} projects={projects} onCompleted={loadAll} />}
-      {tab === 'masters' && <InventoryMastersPanel onChanged={loadAll} />}
       {tab === 'reports' && <InventoryReportsPanel />}
 
       {tab === 'materials' && (
@@ -639,7 +611,7 @@ export function CompanyPoolPage() {
                   </div>
                 </div>
                 <div>
-                  <label htmlFor="pool-rec-rem" className="block text-xs font-semibold text-slate-700 mb-1">Vendor Invoice Ref</label>
+                  <label htmlFor="pool-rec-rem" className="block text-xs font-semibold text-slate-700 mb-1">Supplier Invoice Ref</label>
                   <input id="pool-rec-rem" value={receiptForm.remarks} onChange={(e) => setReceiptForm({ ...receiptForm, remarks: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
                 </div>
                 <button type="submit" className="px-4 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-bold">Receive Into Company Pool</button>
@@ -648,35 +620,19 @@ export function CompanyPoolPage() {
           </div>
 
           {can('inventory:req_po') && (
-            <form onSubmit={handleCreateMaterial} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
-              <h2 className="text-base font-bold text-slate-900">Register New Company Pool Material</h2>
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 items-end">
-                <div>
-                  <label htmlFor="pool-mat-code" className="block text-xs font-semibold text-slate-700 mb-1">Code *</label>
-                  <input id="pool-mat-code" required value={matForm.code} onChange={(e) => setMatForm({ ...matForm, code: e.target.value })} placeholder="CEM-53" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-                </div>
-                <div>
-                  <label htmlFor="pool-mat-name" className="block text-xs font-semibold text-slate-700 mb-1">Name *</label>
-                  <input id="pool-mat-name" required value={matForm.name} onChange={(e) => setMatForm({ ...matForm, name: e.target.value })} placeholder="OPC 53 Cement" className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-                </div>
-                <div>
-                  <label htmlFor="pool-mat-unit" className="block text-xs font-semibold text-slate-700 mb-1">Unit *</label>
-                  <input id="pool-mat-unit" required value={matForm.unit} onChange={(e) => setMatForm({ ...matForm, unit: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-                </div>
-                <div>
-                  <label htmlFor="pool-mat-rate" className="block text-xs font-semibold text-slate-700 mb-1">Rate (₹)</label>
-                  <input id="pool-mat-rate" type="number" step="0.01" value={matForm.standardRate} onChange={(e) => setMatForm({ ...matForm, standardRate: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-                </div>
-                <div>
-                  <label htmlFor="pool-mat-open" className="block text-xs font-semibold text-slate-700 mb-1">Opening Stock</label>
-                  <input id="pool-mat-open" type="number" step="0.001" value={matForm.openingStock} onChange={(e) => setMatForm({ ...matForm, openingStock: e.target.value })} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
-                </div>
-                <button type="submit" className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-bold">
-                  <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>Add Material</span>
-                </button>
+            <div className="bg-slate-50 rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-slate-700">
+                <span className="font-bold text-slate-900">Need a new Material, Supplier, Unit, GST Slab, or Warehouse?</span>{' '}
+                Register reusable items once in Global Master Data so they sync across all projects.
               </div>
-            </form>
+              <Link
+                to="/masters"
+                className="min-h-[44px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-xs sm:text-sm font-bold"
+              >
+                <Database className="w-4 h-4" aria-hidden="true" />
+                <span>Open {t('nav.masterData')}</span>
+              </Link>
+            </div>
           )}
         </div>
       )}

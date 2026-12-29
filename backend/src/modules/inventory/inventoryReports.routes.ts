@@ -4,10 +4,16 @@ import PDFDocument from 'pdfkit';
 import { EquipmentStatus, Prisma, RequisitionStatus, StockMovementType, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, userHasProjectAccess } from '../../middleware/rbac';
+import { authorize, authorizeAny, userHasProjectAccess } from '../../middleware/rbac';
 import { PERMISSIONS } from '../auth/permissions';
-import { computeCompanyPoolSummary, computeProjectPoolMaterialSummary, computeStockSummary } from './inventoryLedger';
+import {
+  computeCompanyPoolSummary,
+  computeProjectPoolMaterialSummary,
+  computeStockSummary,
+  computeWarehouseStock,
+} from './inventoryLedger';
 import { canViewInventoryValuation, isStorekeeperFinancialRedacted } from './inventoryPermissions';
+import { computeEquipmentUtilization } from '../fleet/fleetMetrics';
 
 const router = Router();
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -17,19 +23,31 @@ const REPORT_TITLES: Record<string, string> = {
   'current-stock': 'Current Stock Summary',
   'warehouse-stock': 'Warehouse-Wise Stock',
   'project-stock': 'Project-Wise Stock',
-  'purchase-history': 'Material Purchase History',
-  'issue-history': 'Material Issue & Allocation History',
+  'purchase-history': 'Material Purchase Register',
+  'issue-history': 'Material Issue & Allocation Register',
   consumption: 'Material Consumption Report',
-  returns: 'Material Return Report',
+  'consumption-vs-boq': 'Material Consumption vs BOQ',
+  returns: 'Material Return Register',
+  transfers: 'Stock Transfer Register',
   waste: 'Material Waste Report',
   'low-stock': 'Low Stock Alert Report',
+  reorder: 'Reorder Level Report',
+  reconciliation: 'Stock Reconciliation Report',
   valuation: 'Stock Valuation Report',
-  'vendor-purchases': 'Vendor Purchase Report',
+  'vendor-purchases': 'Supplier Purchase Report',
+  'purchase-returns': 'Purchase Return Register',
+  'pr-register': 'Purchase Requisition Register',
+  'pending-pr': 'Pending Purchase Requisitions',
+  'po-register': 'Purchase Order Register',
+  'pending-po-vs-grn': 'Pending PO vs GRN Register',
+  'rate-comparison': 'Supplier Rate Comparison',
   ledger: 'Complete Material Movement Ledger',
-  register: 'Machinery Register',
+  register: 'Machinery Asset Register',
   available: 'Available Machinery',
   'project-allocation': 'Project-Wise Machinery Allocation',
   usage: 'Machinery Usage & Operating Hours',
+  utilization: 'Machinery Utilization Report',
+  'rental-cost': 'Machinery Rental Cost Report',
   fuel: 'Fuel Consumption Report',
   maintenance: 'Machinery Maintenance History',
   downtime: 'Machinery Downtime Report',
@@ -183,6 +201,7 @@ router.get(
     const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
     const warehouseId = typeof req.query.warehouseId === 'string' && req.query.warehouseId ? req.query.warehouseId : undefined;
     const materialId = typeof req.query.materialId === 'string' && req.query.materialId ? req.query.materialId : undefined;
+    const category = typeof req.query.category === 'string' && req.query.category ? req.query.category : undefined;
     const equipmentId = typeof req.query.equipmentId === 'string' && req.query.equipmentId ? req.query.equipmentId : undefined;
     const movementType = typeof req.query.movementType === 'string' && req.query.movementType ? req.query.movementType : undefined;
     const statusFilter = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
@@ -208,11 +227,12 @@ router.get(
       await canViewInventoryValuation(req.auth!.role)
     );
 
-    const [rawMaterials, equipment, pendingRequisitions, recentLedger] = await Promise.all([
+    const [rawMaterials, equipment, pendingRequisitions, recentLedger, pendingPos, pendingGrns] = await Promise.all([
       prisma.material.findMany({
         where: {
           isActive: true,
           ...(materialId ? { id: materialId } : {}),
+          ...(category ? { category: { equals: category, mode: 'insensitive' } } : {}),
           ...(warehouseId ? { defaultWarehouseId: warehouseId } : {}),
           ...projectMaterialScopeWhere(projectId, accessibleProjectIds),
         },
@@ -227,6 +247,8 @@ router.get(
               projectId: true,
               fromProjectId: true,
               toProjectId: true,
+              warehouseId: true,
+              destinationWarehouseId: true,
               movementType: true,
               quantityDelta: true,
               unitRate: true,
@@ -286,6 +308,24 @@ router.get(
           destinationWarehouse: { select: { code: true, name: true } },
         },
       }),
+      prisma.purchaseOrder?.findMany
+        ? prisma.purchaseOrder.findMany({
+            where: {
+              status: { in: ['ISSUED', 'PARTIAL_RECEIVED'] },
+              projectId: { in: accessibleProjectIds },
+            },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+      prisma.goodsReceiptNote?.findMany
+        ? prisma.goodsReceiptNote.findMany({
+            where: {
+              status: 'DRAFT',
+              ...(projectId ? { projectId } : { OR: [{ projectId: null }, { projectId: { in: accessibleProjectIds } }] }),
+            },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
     ]);
 
     const materials =
@@ -294,6 +334,7 @@ router.get(
         : rawMaterials;
 
     let totalStockQty = 0;
+    let totalAllocatedStockQty = 0;
     let totalStockValue = 0;
     const lowStockAlerts: Array<{
       materialId: string;
@@ -311,10 +352,12 @@ router.get(
       if (m.projectId === null && !projectId) {
         const ps = computeCompanyPoolSummary(m.stockLedger);
         qty = Math.max(0, ps.companyRemainingQty);
+        totalAllocatedStockQty += Math.max(0, ps.totalAllocatedOutQty - ps.returnedToCompanyQty);
         if (ps.avgUnitRate > 0) rate = ps.avgUnitRate;
       } else if (m.projectId === null && projectId) {
         const pp = computeProjectPoolMaterialSummary(m.stockLedger, projectId);
         qty = Math.max(0, pp.remainingQty);
+        totalAllocatedStockQty += pp.allocatedQty;
       } else if (m.projectId) {
         const ss = computeStockSummary(m.stockLedger.filter((l) => l.projectId === m.projectId));
         qty = Math.max(0, ss.currentStock);
@@ -361,6 +404,7 @@ router.get(
         kpis: {
           totalMaterialItems: materials.length,
           totalMaterialStockQty: r3(totalStockQty),
+          totalAllocatedStockQty: r3(totalAllocatedStockQty),
           totalMaterialStockValue: redact ? null : r2(totalStockValue),
           totalMachineryAssets,
           availableMachinery,
@@ -368,6 +412,8 @@ router.get(
           maintenanceMachinery,
           lowStockAlertsCount: lowStockAlerts.length,
           pendingRequisitionsCount: pendingRequisitions.length,
+          pendingPurchaseOrdersCount: (pendingPos || []).length,
+          pendingGrnsCount: (pendingGrns || []).length,
         },
         lowStockAlerts,
         pendingRequisitions,
@@ -382,6 +428,8 @@ router.get(
           recentLedger.filter((r) =>
             r.movementType === StockMovementType.ALLOCATE ||
             r.movementType === StockMovementType.SITE_ISSUE ||
+            r.movementType === StockMovementType.CONSUMPTION ||
+            r.movementType === StockMovementType.PURCHASE_RETURN ||
             r.movementType === StockMovementType.WASTE
           )
         ).slice(0, 15),
@@ -483,23 +531,85 @@ router.get(
       return;
     }
 
+    if (reportType === 'consumption-vs-boq') {
+      const ledgerRows = await prisma.materialStockLedger.findMany({
+        where: {
+          isReversed: false,
+          boqItemId: { not: null },
+          movementType: { in: [StockMovementType.SITE_ISSUE, StockMovementType.CONSUMPTION, StockMovementType.WASTE] },
+          ...(materialId ? { materialId } : {}),
+          ...(dateFilter ? { occurredAt: dateFilter } : {}),
+          ...(projectId ? { projectId } : { projectId: { in: accessibleProjectIds } }),
+        },
+        include: {
+          material: { select: { code: true, name: true, unit: true } },
+          boqItem: { select: { itemCode: true, description: true, plannedQuantity: true, unit: true } },
+          project: { select: { code: true } },
+        },
+      });
+      const grouped = new Map<string, any>();
+      for (const r of ledgerRows) {
+        const key = `${r.projectId || ''}::${r.boqItemId || ''}::${r.materialId}`;
+        const cur = grouped.get(key) || {
+          project: r.project?.code || '',
+          boqCode: r.boqItem?.itemCode || '',
+          boqDesc: r.boqItem?.description || '',
+          boqQty: Number(r.boqItem?.plannedQuantity || 0),
+          materialCode: r.material.code,
+          materialName: r.material.name,
+          unit: r.material.unit,
+          issuedQty: 0,
+          consumedQty: 0,
+          wastedQty: 0,
+          totalCost: 0,
+        };
+        const abs = Math.abs(Number(r.quantityDelta));
+        if (r.movementType === StockMovementType.SITE_ISSUE) cur.issuedQty = r3(cur.issuedQty + abs);
+        else if (r.movementType === StockMovementType.CONSUMPTION) cur.consumedQty = r3(cur.consumedQty + abs);
+        else if (r.movementType === StockMovementType.WASTE) cur.wastedQty = r3(cur.wastedQty + abs);
+        cur.totalCost = r2(cur.totalCost + Number(r.totalCost || 0));
+        grouped.set(key, cur);
+      }
+      const rows = Array.from(grouped.values()).map((r) => ({
+        ...r,
+        totalCost: val(r.totalCost),
+      }));
+      await sendExportResponse(
+        res,
+        format,
+        REPORT_TITLES[reportType],
+        'BillX_Material_consumption_vs_boq',
+        ['Project', 'BOQ Code', 'BOQ Item', 'BOQ Qty', 'Material Code', 'Material', 'Unit', 'Issued', 'Consumed', 'Waste', 'Total Cost'],
+        rows,
+        ['project', 'boqCode', 'boqDesc', 'boqQty', 'materialCode', 'materialName', 'unit', 'issuedQty', 'consumedQty', 'wastedQty', 'totalCost']
+      );
+      return;
+    }
+
     if (
       reportType === 'ledger' ||
       reportType === 'issue-history' ||
       reportType === 'consumption' ||
       reportType === 'returns' ||
+      reportType === 'transfers' ||
+      reportType === 'reconciliation' ||
+      reportType === 'purchase-returns' ||
       reportType === 'waste'
     ) {
       const typeMap: Record<string, StockMovementType[]> = {
-        'issue-history': [StockMovementType.ALLOCATE, StockMovementType.TRANSFER],
-        consumption: [StockMovementType.SITE_ISSUE],
+        'issue-history': [StockMovementType.ALLOCATE, StockMovementType.SITE_ISSUE],
+        consumption: [StockMovementType.SITE_ISSUE, StockMovementType.CONSUMPTION],
         returns: [StockMovementType.RETURN],
+        transfers: [StockMovementType.TRANSFER, StockMovementType.ALLOCATE],
+        reconciliation: [StockMovementType.RECONCILIATION_ADJ],
+        'purchase-returns': [StockMovementType.PURCHASE_RETURN],
         waste: [StockMovementType.WASTE],
       };
       const rows = await prisma.materialStockLedger.findMany({
         where: {
           isReversed: false,
           ...(materialId ? { materialId } : {}),
+          ...(vendorId ? { vendorId } : {}),
           ...(typeMap[reportType] ? { movementType: { in: typeMap[reportType] } } : {}),
           ...(warehouseId ? { OR: [{ warehouseId }, { destinationWarehouseId: warehouseId }] } : {}),
           ...(dateFilter ? { occurredAt: dateFilter } : {}),
@@ -540,7 +650,7 @@ router.get(
       return;
     }
 
-    // Stock summaries: current-stock | warehouse-stock | project-stock | low-stock | valuation
+    // Stock summaries: current-stock | warehouse-stock | project-stock | low-stock | reorder | valuation
     const rawMaterials = await prisma.material.findMany({
       where: {
         isActive: true,
@@ -561,6 +671,8 @@ router.get(
             projectId: true,
             fromProjectId: true,
             toProjectId: true,
+            warehouseId: true,
+            destinationWarehouseId: true,
             movementType: true,
             quantityDelta: true,
             unitRate: true,
@@ -582,7 +694,11 @@ router.get(
         const isPool = m.projectId === null;
         let qty = 0;
         let avgRate = Number(m.standardRate);
-        if (isPool && projectId && reportType === 'project-stock') {
+        if (warehouseId) {
+          qty = computeWarehouseStock(m.stockLedger, warehouseId, m.defaultWarehouseId);
+          const ss = computeStockSummary(m.stockLedger);
+          if (ss.avgUnitRate > 0) avgRate = ss.avgUnitRate;
+        } else if (isPool && projectId && reportType === 'project-stock') {
           const pp = computeProjectPoolMaterialSummary(m.stockLedger, projectId);
           qty = pp.remainingQty;
         } else if (isPool) {
@@ -608,7 +724,7 @@ router.get(
           stockValue: val(r2(Math.max(0, qty) * avgRate)),
         };
       })
-      .filter((r) => (reportType === 'low-stock' ? r.isLowStock === 'LOW' : true));
+      .filter((r) => (reportType === 'low-stock' || reportType === 'reorder' ? r.isLowStock === 'LOW' : true));
 
     await sendExportResponse(
       res,
@@ -618,6 +734,213 @@ router.get(
       ['Code', 'Material', 'Category', 'Scope/Warehouse', 'Unit', 'Current Stock', 'Reorder Level', 'Status', 'Avg Rate', 'Stock Value'],
       summaryRows,
       ['code', 'name', 'category', 'scope', 'unit', 'currentStock', 'reorderLevel', 'isLowStock', 'avgUnitRate', 'stockValue']
+    );
+  }
+);
+
+// ============================================================
+// PROCUREMENT REPORTS & EXPORTS (PR / PO / GRN / RATE COMPARISON)
+// ============================================================
+
+router.get(
+  '/procurement',
+  authenticate,
+  authorizeAny(PERMISSIONS.INVENTORY_READ, PERMISSIONS.SUPPLIER_READ),
+  async (req, res) => {
+    const reportType = String(req.query.reportType || 'po-register');
+    const format = String(req.query.format || 'json');
+    const projectId = typeof req.query.projectId === 'string' && req.query.projectId ? req.query.projectId : undefined;
+    const vendorId = typeof req.query.vendorId === 'string' && req.query.vendorId ? req.query.vendorId : undefined;
+    const materialId = typeof req.query.materialId === 'string' && req.query.materialId ? req.query.materialId : undefined;
+    const dateFilter = buildDateRangeFilter(
+      typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
+      typeof req.query.toDate === 'string' ? req.query.toDate : undefined
+    );
+
+    if (projectId && !(await userHasProjectAccess(req.auth!.userId, req.auth!.role, projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden for target project.' });
+      return;
+    }
+
+    const accessibleProjectIds = projectId
+      ? [projectId]
+      : await getAccessibleProjectIds(req.auth!.userId, req.auth!.role);
+    const redact = isStorekeeperFinancialRedacted(
+      req.auth!.role,
+      await canViewInventoryValuation(req.auth!.role)
+    );
+    const val = (v: number | string) => (redact ? 'REDACTED' : v);
+
+    if (reportType === 'pr-register' || reportType === 'pending-pr') {
+      const prs = await prisma.purchaseRequisition.findMany({
+        where: {
+          projectId: { in: accessibleProjectIds },
+          ...(reportType === 'pending-pr' ? { status: RequisitionStatus.PENDING } : {}),
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          project: { select: { code: true } },
+          items: { include: { material: { select: { code: true, name: true, unit: true } } } },
+        },
+      });
+      const rows = prs.flatMap((pr) =>
+        pr.items.map((it) => ({
+          date: pr.createdAt.toISOString().slice(0, 10),
+          reqNumber: pr.reqNumber,
+          project: pr.project.code,
+          status: pr.status,
+          materialCode: it.material.code,
+          materialName: it.material.name,
+          quantity: Number(it.quantity),
+          unit: it.material.unit,
+          estimatedRate: val(Number(it.estimatedRate)),
+        }))
+      );
+      await sendExportResponse(
+        res,
+        format,
+        REPORT_TITLES[reportType] || 'Purchase Requisition Register',
+        `BillX_Procurement_${reportType}`,
+        ['Date', 'PR #', 'Project', 'Status', 'Code', 'Material', 'Qty', 'Unit', 'Est Rate'],
+        rows,
+        ['date', 'reqNumber', 'project', 'status', 'materialCode', 'materialName', 'quantity', 'unit', 'estimatedRate']
+      );
+      return;
+    }
+
+    if (reportType === 'rate-comparison') {
+      const mappings = await prisma.materialVendorMapping.findMany({
+        where: {
+          isActive: true,
+          ...(materialId ? { materialId } : {}),
+          ...(vendorId ? { vendorId } : {}),
+        },
+        include: {
+          material: { select: { code: true, name: true, unit: true, standardRate: true } },
+          vendor: { select: { vendorCode: true, name: true } },
+        },
+        orderBy: [{ materialId: 'asc' }, { preferredRate: 'asc' }],
+      });
+      const rows = mappings.map((m) => ({
+        materialCode: m.material.code,
+        materialName: m.material.name,
+        unit: m.material.unit,
+        supplierCode: m.vendor.vendorCode || '',
+        supplierName: m.vendor.name,
+        preferredRate: val(m.preferredRate !== null ? Number(m.preferredRate) : Number(m.material.standardRate)),
+        leadTimeDays: m.leadTimeDays ?? '',
+        minOrderQty: m.minOrderQty !== null ? Number(m.minOrderQty) : '',
+        isPreferred: m.isPreferred ? 'YES' : 'NO',
+      }));
+      await sendExportResponse(
+        res,
+        format,
+        REPORT_TITLES['rate-comparison'],
+        'BillX_Procurement_rate_comparison',
+        ['Code', 'Material', 'Unit', 'Supplier Code', 'Supplier Name', 'Quoted Rate', 'Lead Time (d)', 'MOQ', 'Preferred'],
+        rows,
+        ['materialCode', 'materialName', 'unit', 'supplierCode', 'supplierName', 'preferredRate', 'leadTimeDays', 'minOrderQty', 'isPreferred']
+      );
+      return;
+    }
+
+    if (reportType === 'purchase-returns') {
+      const returns = await prisma.materialStockLedger.findMany({
+        where: {
+          isReversed: false,
+          movementType: StockMovementType.PURCHASE_RETURN,
+          ...(vendorId ? { vendorId } : {}),
+          ...(materialId ? { materialId } : {}),
+          ...(dateFilter ? { occurredAt: dateFilter } : {}),
+          ...(projectId ? { projectId } : { OR: [{ projectId: null }, { projectId: { in: accessibleProjectIds } }] }),
+        },
+        orderBy: { occurredAt: 'desc' },
+        include: {
+          material: { select: { code: true, name: true, unit: true } },
+          project: { select: { code: true } },
+          vendor: { select: { name: true } },
+        },
+      });
+      const rows = returns.map((r) => ({
+        date: r.occurredAt.toISOString().slice(0, 10),
+        voucher: r.voucherNumber || '',
+        project: r.project?.code || 'CENTRAL',
+        supplier: r.vendor?.name || '',
+        materialCode: r.materialCodeSnapshot || r.material.code,
+        materialName: r.materialNameSnapshot || r.material.name,
+        qtyReturned: Math.abs(Number(r.quantityDelta)),
+        unit: r.material.unit,
+        rate: val(Number(r.unitRate)),
+        totalValue: val(Number(r.totalCost)),
+        reasonCode: r.reasonCode || '',
+      }));
+      await sendExportResponse(
+        res,
+        format,
+        REPORT_TITLES['purchase-returns'],
+        'BillX_Procurement_purchase_returns',
+        ['Date', 'Voucher', 'Project', 'Supplier', 'Code', 'Material', 'Returned Qty', 'Unit', 'Rate', 'Value', 'Reason'],
+        rows,
+        ['date', 'voucher', 'project', 'supplier', 'materialCode', 'materialName', 'qtyReturned', 'unit', 'rate', 'totalValue', 'reasonCode']
+      );
+      return;
+    }
+
+    // po-register | pending-po-vs-grn
+    const pos = await prisma.purchaseOrder.findMany({
+      where: {
+        ...(vendorId ? { vendorId } : {}),
+        ...(dateFilter ? { orderDate: dateFilter } : {}),
+        ...(projectId ? { projectId } : { OR: [{ projectId: null }, { projectId: { in: accessibleProjectIds } }] }),
+        ...(reportType === 'pending-po-vs-grn' ? { status: { in: ['ISSUED', 'PARTIAL_RECEIVED'] } } : {}),
+      },
+      orderBy: { orderDate: 'desc' },
+      include: {
+        project: { select: { code: true } },
+        vendor: { select: { name: true } },
+        items: { include: { material: { select: { code: true, name: true, unit: true } } } },
+        grns: { where: { status: 'POSTED' }, include: { items: true } },
+      },
+    });
+    const rows = pos.flatMap((po) => {
+      const receivedMap = new Map<string, number>();
+      for (const g of po.grns) {
+        for (const gi of g.items) {
+          receivedMap.set(gi.materialId, (receivedMap.get(gi.materialId) || 0) + Number(gi.acceptedQty));
+        }
+      }
+      return po.items
+        .filter((it) => !materialId || it.materialId === materialId)
+        .map((it) => {
+          const orderedQty = Number(it.orderedQty);
+          const receivedQty = r3(receivedMap.get(it.materialId) || 0);
+          return {
+            orderDate: po.orderDate.toISOString().slice(0, 10),
+            poNumber: po.poNumber,
+            project: po.project?.code || 'CENTRAL',
+            supplier: po.vendor.name,
+            status: po.status,
+            materialCode: it.material.code,
+            materialName: it.material.name,
+            unit: it.material.unit,
+            orderedQty,
+            receivedQty,
+            pendingQty: r3(Math.max(0, orderedQty - receivedQty)),
+            rate: val(Number(it.unitRate)),
+            totalAmount: val(Number(it.totalAmount)),
+          };
+        });
+    });
+
+    await sendExportResponse(
+      res,
+      format,
+      REPORT_TITLES[reportType] || 'Purchase Order Register',
+      `BillX_Procurement_${reportType}`,
+      ['Order Date', 'PO #', 'Project', 'Supplier', 'Status', 'Code', 'Material', 'Unit', 'Ordered', 'Received', 'Pending', 'Rate', 'Amount'],
+      rows,
+      ['orderDate', 'poNumber', 'project', 'supplier', 'status', 'materialCode', 'materialName', 'unit', 'orderedQty', 'receivedQty', 'pendingQty', 'rate', 'totalAmount']
     );
   }
 );
@@ -659,7 +982,7 @@ router.get(
     );
     const val = (v: number | string) => (redact ? 'REDACTED' : v);
 
-    if (reportType === 'usage' || reportType === 'fuel' || reportType === 'downtime' || reportType === 'cost') {
+    if (reportType === 'usage' || reportType === 'fuel' || reportType === 'downtime' || reportType === 'cost' || reportType === 'utilization' || reportType === 'rental-cost') {
       const logs = await prisma.equipmentLog.findMany({
         where: {
           ...(equipmentId ? { equipmentId } : {}),
@@ -673,28 +996,34 @@ router.get(
           project: { select: { code: true } },
         },
       });
-      const rows = logs.map((l) => ({
-        date: l.logDate.toISOString().slice(0, 10),
-        assetCode: l.equipment.assetCode,
-        name: l.equipment.name,
-        ownership: l.equipment.ownership,
-        project: l.project.code,
-        productiveHours: Number(l.productiveHours),
-        idleHours: Number(l.idleHours),
-        downtimeHours: Number(l.downtimeHours),
-        fuelLitres: Number(l.fuelLitres),
-        fuelCost: val(Number(l.fuelCost)),
-        opCost: val(Number(l.rentalOrOpCost)),
-        reason: l.downtimeReason || '',
-      }));
+      const rows = logs
+        .filter((l) => (reportType === 'rental-cost' ? l.equipment.ownership === 'RENTED' : true))
+        .map((l) => {
+          const util = computeEquipmentUtilization([l]);
+          return {
+            date: l.logDate.toISOString().slice(0, 10),
+            assetCode: l.equipment.assetCode,
+            name: l.equipment.name,
+            ownership: l.equipment.ownership,
+            project: l.project.code,
+            productiveHours: Number(l.productiveHours),
+            idleHours: Number(l.idleHours),
+            downtimeHours: Number(l.downtimeHours),
+            utilizationPct: util.utilizationPct,
+            fuelLitres: Number(l.fuelLitres),
+            fuelCost: val(Number(l.fuelCost)),
+            opCost: val(Number(l.rentalOrOpCost)),
+            reason: l.downtimeReason || '',
+          };
+        });
       await sendExportResponse(
         res,
         format,
         REPORT_TITLES[reportType] || `Machinery Report (${reportType})`,
         `BillX_Machinery_${reportType}`,
-        ['Date', 'Asset Code', 'Machinery', 'Ownership', 'Project', 'Productive Hrs', 'Idle Hrs', 'Downtime Hrs', 'Fuel (L)', 'Fuel Cost', 'Op/Rental Cost', 'Downtime Reason'],
+        ['Date', 'Asset Code', 'Machinery', 'Ownership', 'Project', 'Productive Hrs', 'Idle Hrs', 'Downtime Hrs', 'Util %', 'Fuel (L)', 'Fuel Cost', 'Op/Rental Cost', 'Downtime Reason'],
         rows,
-        ['date', 'assetCode', 'name', 'ownership', 'project', 'productiveHours', 'idleHours', 'downtimeHours', 'fuelLitres', 'fuelCost', 'opCost', 'reason']
+        ['date', 'assetCode', 'name', 'ownership', 'project', 'productiveHours', 'idleHours', 'downtimeHours', 'utilizationPct', 'fuelLitres', 'fuelCost', 'opCost', 'reason']
       );
       return;
     }
