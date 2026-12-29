@@ -14,6 +14,7 @@ import { FleetPage } from './features/fleet/FleetPage';
 import { ManpowerPage } from './features/manpower/ManpowerPage';
 import { AnalyticsPage } from './features/analytics/AnalyticsPage';
 import { CompanyPoolPage } from './features/pool/CompanyPoolPage';
+import { MasterDataPage } from './features/masters/MasterDataPage';
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
@@ -41,6 +42,14 @@ export default function App() {
             element={
               <Protected>
                 <CompanyPoolPage />
+              </Protected>
+            }
+          />
+          <Route
+            path="/masters"
+            element={
+              <Protected>
+                <MasterDataPage />
               </Protected>
             }
           />

@@ -1,10 +1,17 @@
 import { NextFunction, Request, Response } from 'express';
 import { AuditStatus, UserRole } from '@prisma/client';
 import { prisma } from '../config/prisma';
-import { Permission, hasDefaultPermission } from '../modules/auth/permissions';
+import {
+  Permission,
+  PROTECTED_ADMIN_PERMISSIONS,
+  hasDefaultPermission,
+} from '../modules/auth/permissions';
 import { recordAuditLog } from './audit';
 
 export async function checkRolePermission(role: UserRole, permission: Permission): Promise<boolean> {
+  if (role === UserRole.ADMIN && PROTECTED_ADMIN_PERMISSIONS.has(permission)) {
+    return true;
+  }
   // Check explicit DB override first; fall back to code-defined matrix (deny-by-default)
   const override = await prisma.rolePermission.findUnique({
     where: { role_permission: { role, permission } },
@@ -54,6 +61,48 @@ export async function ensurePermission(
 export function authorize(permission: Permission) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const ok = await ensurePermission(req, res, permission);
+    if (ok) next();
+  };
+}
+
+export async function ensureAnyPermission(
+  req: Request,
+  res: Response,
+  permissions: Permission[]
+): Promise<boolean> {
+  if (!req.auth) {
+    res.status(401).json({ success: false, error: 'Unauthenticated' });
+    return false;
+  }
+  for (const perm of permissions) {
+    if (await checkRolePermission(req.auth.role, perm)) {
+      return true;
+    }
+  }
+  const primaryPerm = permissions[0];
+  const projectIdParam = Array.isArray(req.params.projectId)
+    ? req.params.projectId[0]
+    : req.params.projectId;
+  await recordAuditLog({
+    actorId: req.auth.userId,
+    actorRole: req.auth.role,
+    action: `PERMISSION_DENIED:${primaryPerm}`,
+    resourceType: 'AUTHZ',
+    projectId: projectIdParam || null,
+    status: AuditStatus.DENIED,
+    req,
+    metadata: { path: req.originalUrl, method: req.method, requiredAnyOf: permissions },
+  });
+  res.status(403).json({
+    success: false,
+    error: `Forbidden: missing permission '${primaryPerm}'`,
+  });
+  return false;
+}
+
+export function authorizeAny(...permissions: Permission[]) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const ok = await ensureAnyPermission(req, res, permissions);
     if (ok) next();
   };
 }

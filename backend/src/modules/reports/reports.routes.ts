@@ -72,7 +72,10 @@ async function buildProjectSummary(projectId: string) {
   const completionPct = plannedTotal > 0 ? r2((executedBasic / plannedTotal) * 100) : 0;
 
   const billedGross = raBills.reduce((s, b) => s + Number(b.grossAmount), 0);
-  const netReceivableTotal = raBills.reduce((s, b) => s + Number(b.certifiedAmount || b.netPayable), 0);
+  const netReceivableTotal = raBills.reduce(
+    (s, b) => s + (Number(b.certifiedAmount) > 0 ? Number(b.certifiedAmount) : Number(b.netPayable)),
+    0
+  );
   const totalReceived = raBills.reduce((s, b) => s + Number(b.paidAmount), 0);
   const pendingReceivables = Math.max(0, r2(netReceivableTotal - totalReceived));
 
@@ -94,6 +97,12 @@ async function buildProjectSummary(projectId: string) {
           code: project.code,
           name: project.name,
           projectType: project.projectType,
+          location: project.location,
+          clientName: project.clientName,
+          contractNumber: project.contractNumber ?? project.workOrderNumber ?? null,
+          projectLead: project.projectLead ?? null,
+          contactMobile: project.contactMobile ?? null,
+          contactEmail: project.contactEmail ?? null,
           contractValue: Number(project.contractValue),
           plannedBudget,
         }

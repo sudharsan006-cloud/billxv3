@@ -143,6 +143,10 @@ async function seed() {
       projectType: ProjectType.ROADS,
       location: 'Tiruchirappalli, Tamil Nadu',
       clientName: 'State Highways Department',
+      contractNumber: 'CON/TN/NH45/2026-01',
+      projectLead: 'Arun Project Manager',
+      contactMobile: '+91 98765 43210',
+      contactEmail: 'pm@billxv3.com',
       workOrderNumber: 'WO/TN/2026/108',
       contractValue: 25000000,
       plannedProfit: 3750000,
@@ -175,6 +179,10 @@ async function seed() {
       projectType: ProjectType.BUILDINGS,
       location: 'Madurai, Tamil Nadu',
       clientName: 'Public Works Department',
+      contractNumber: 'CON/PWD/MED/2026-02',
+      projectLead: 'Karthik Site Engineer',
+      contactMobile: '+91 98765 43211',
+      contactEmail: 'engineer@billxv3.com',
       workOrderNumber: 'WO/PWD/2026/214',
       contractValue: 18000000,
       plannedProfit: 2700000,
@@ -198,6 +206,10 @@ async function seed() {
       projectType: ProjectType.BRIDGES,
       location: 'Tiruchirappalli, Tamil Nadu',
       clientName: 'Public Works Department',
+      contractNumber: 'CON/PWD/BRG/2026-03',
+      projectLead: 'Arun Project Manager',
+      contactMobile: '+91 98765 43210',
+      contactEmail: 'pm@billxv3.com',
       workOrderNumber: 'WO/PWD/2026/319',
       contractValue: 12000000,
       plannedProfit: 2000000,
@@ -718,6 +730,299 @@ async function seed() {
       dailyWageRate: 1100,
       phone: '+91 98421 00101',
       status: 'AVAILABLE',
+    },
+  });
+
+  // 7. Inventory Master Data (UOMs, Categories, GST Slabs, Warehouses, Materials, Global Vendors & Mappings)
+  const unitsToSeed = [
+    { code: 'BAG', name: 'Bag (50 Kg)', nameTa: 'மூட்டை', category: 'WEIGHT' },
+    { code: 'KG', name: 'Kilogram', nameTa: 'கிலோகிராம்', category: 'WEIGHT' },
+    { code: 'TON', name: 'Metric Tonne', nameTa: 'டன்', category: 'WEIGHT' },
+    { code: 'MT', name: 'Metric Tonne', nameTa: 'மெட்ரிக் டன்', category: 'WEIGHT' },
+    { code: 'CFT', name: 'Cubic Feet', nameTa: 'கன அடி', category: 'VOLUME' },
+    { code: 'CUM', name: 'Cubic Meter', nameTa: 'கன மீட்டர்', category: 'VOLUME' },
+    { code: 'SQFT', name: 'Square Feet', nameTa: 'சதுர அடி', category: 'AREA' },
+    { code: 'SQM', name: 'Square Meter', nameTa: 'சதுர மீட்டர்', category: 'AREA' },
+    { code: 'NOS', name: 'Numbers', nameTa: 'எண்ணிக்கை', category: 'COUNT' },
+    { code: 'LITRE', name: 'Litre', nameTa: 'லிட்டர்', category: 'VOLUME' },
+    { code: 'METER', name: 'Running Meter', nameTa: 'மீட்டர்', category: 'LENGTH' },
+    { code: 'DAY', name: 'Day', nameTa: 'நாள்', category: 'TIME' },
+    { code: 'HOUR', name: 'Hour', nameTa: 'மணி', category: 'TIME' },
+    { code: 'KM', name: 'Kilometre', nameTa: 'கி.மீ', category: 'LENGTH' },
+    { code: 'LS', name: 'Lump Sum', nameTa: 'மொத்த தொகை', category: 'GENERAL' },
+  ];
+  for (const u of unitsToSeed) {
+    await prisma.unitOfMeasurement.upsert({
+      where: { code: u.code },
+      update: {},
+      create: u,
+    });
+  }
+
+  const categoriesToSeed = [
+    { code: 'CEMENT', name: 'Cement', nameTa: 'சிமெண்ட்' },
+    { code: 'STEEL', name: 'Steel', nameTa: 'இரும்பு / கம்பி' },
+    { code: 'SAND', name: 'Sand', nameTa: 'மணல் / எம்-சாண்ட்' },
+    { code: 'AGGREGATE', name: 'Aggregate', nameTa: 'ஜல்லி / கற்கள்' },
+    { code: 'MASONRY', name: 'Masonry', nameTa: 'செங்கல் / பிளாக்' },
+    { code: 'BITUMEN', name: 'Bitumen & Asphalt', nameTa: 'தார்' },
+    { code: 'FUEL', name: 'Fuel & Lubricants', nameTa: 'எரிபொருள்' },
+    { code: 'ELECTRICAL', name: 'Electrical & Plumbing', nameTa: 'மின்சாரம் & குழாய்' },
+    { code: 'SAFETY', name: 'Safety & Barricading', nameTa: 'பாதுகாப்பு' },
+    { code: 'GENERAL', name: 'General Hardware', nameTa: 'பொது பொருட்கள்' },
+  ];
+  for (const c of categoriesToSeed) {
+    await prisma.materialCategory.upsert({
+      where: { code: c.code },
+      update: {},
+      create: c,
+    });
+  }
+
+  const slabsToSeed = [
+    { name: 'GST 0% (Exempt)', hsnSacCode: 'EXEMPT', gstPct: 0, cgstPct: 0, sgstPct: 0, igstPct: 0, isDefault: false },
+    { name: 'GST 5% (Sand / Aggregates)', hsnSacCode: '2505', gstPct: 5, cgstPct: 2.5, sgstPct: 2.5, igstPct: 5, isDefault: false },
+    { name: 'GST 12% (Bricks / Works)', hsnSacCode: '6810', gstPct: 12, cgstPct: 6, sgstPct: 6, igstPct: 12, isDefault: false },
+    { name: 'GST 18% (Steel / General)', hsnSacCode: '7214', gstPct: 18, cgstPct: 9, sgstPct: 9, igstPct: 18, isDefault: true },
+    { name: 'GST 28% (Cement / Machinery)', hsnSacCode: '2523', gstPct: 28, cgstPct: 14, sgstPct: 14, igstPct: 28, isDefault: false },
+  ];
+  for (const s of slabsToSeed) {
+    await prisma.gstSlab.upsert({
+      where: { name: s.name },
+      update: {},
+      create: s,
+    });
+  }
+
+  const whMain = await prisma.warehouseLocation.upsert({
+    where: { code: 'WH-MAIN' },
+    update: {},
+    create: {
+      id: '70000000-0000-0000-0000-000000000001',
+      code: 'WH-MAIN',
+      name: 'Main Central Warehouse',
+      nameTa: 'முதன்மை மத்திய கிடங்கு',
+      locationType: 'CENTRAL',
+      city: 'Tiruchirappalli',
+      state: 'Tamil Nadu',
+    },
+  });
+  await prisma.warehouseLocation.upsert({
+    where: { code: 'WH-MDU' },
+    update: {},
+    create: {
+      id: '70000000-0000-0000-0000-000000000002',
+      code: 'WH-MDU',
+      name: 'Madurai Central Yard',
+      nameTa: 'மதுரை மத்திய சேமிப்பு',
+      locationType: 'CENTRAL',
+      city: 'Madurai',
+      state: 'Tamil Nadu',
+    },
+  });
+  await prisma.warehouseLocation.upsert({
+    where: { code: 'WH-NH45' },
+    update: {},
+    create: {
+      id: '70000000-0000-0000-0000-000000000003',
+      projectId: project.id,
+      code: 'WH-NH45',
+      name: 'NH-45 Bypass Site Store',
+      locationType: 'SITE_STORE',
+      city: 'Tiruchirappalli',
+      state: 'Tamil Nadu',
+    },
+  });
+  await prisma.warehouseLocation.upsert({
+    where: { code: 'WH-MED02' },
+    update: {},
+    create: {
+      id: '70000000-0000-0000-0000-000000000004',
+      projectId: projectBldg.id,
+      code: 'WH-MED02',
+      name: 'Medical Wing Site Store',
+      locationType: 'SITE_STORE',
+      city: 'Madurai',
+      state: 'Tamil Nadu',
+    },
+  });
+
+  // Ensure CEM-OPC53 has default GST, HSN & default warehouse
+  await prisma.material.updateMany({
+    where: { id: poolMatId },
+    data: { defaultGstRate: 28, hsnCode: '2523', defaultWarehouseId: whMain.id, category: 'Cement' },
+  });
+
+  const extraPoolMaterials = [
+    {
+      id: '40000000-0000-0000-0000-000000000002',
+      code: 'STL-12MM',
+      name: 'TMT Steel 12mm Fe500D',
+      nameTa: 'டிஎம்டி இரும்பு கம்பி 12மிமீ',
+      category: 'Steel',
+      unit: 'KG',
+      standardRate: 64,
+      defaultGstRate: 18,
+      hsnCode: '7214',
+      reorderLevel: 500,
+      aliases: 'steel rebar tmt bar iron',
+      openingQty: 500,
+    },
+    {
+      id: '40000000-0000-0000-0000-000000000003',
+      code: 'SAND-MS',
+      name: 'Manufactured Sand (M-Sand)',
+      nameTa: 'எம்-சாண்ட் மணல்',
+      category: 'Sand',
+      unit: 'CFT',
+      standardRate: 48,
+      defaultGstRate: 5,
+      hsnCode: '2505',
+      reorderLevel: 100,
+      aliases: 'msand crusher sand fine aggregate',
+      openingQty: 200,
+    },
+    {
+      id: '40000000-0000-0000-0000-000000000004',
+      code: 'AGG-20MM',
+      name: 'Blue Metal Crushed Aggregate 20mm',
+      nameTa: '20மிமீ ஜல்லி',
+      category: 'Aggregate',
+      unit: 'CFT',
+      standardRate: 42,
+      defaultGstRate: 5,
+      hsnCode: '2517',
+      reorderLevel: 150,
+      aliases: 'jelly aggregate metal coarse stone',
+      openingQty: 400,
+    },
+    {
+      id: '40000000-0000-0000-0000-000000000005',
+      code: 'BRK-001',
+      name: 'Wire-Cut Red Clay Bricks (Class I)',
+      nameTa: 'செங்கல்',
+      category: 'Masonry',
+      unit: 'NOS',
+      standardRate: 9,
+      defaultGstRate: 12,
+      hsnCode: '6901',
+      reorderLevel: 2000,
+      aliases: 'brick masonry wall block',
+      openingQty: 5000,
+    },
+  ];
+
+  for (const pm of extraPoolMaterials) {
+    const exists = await prisma.material.findFirst({ where: { projectId: null, code: pm.code } });
+    if (!exists) {
+      const createdMat = await prisma.material.create({
+        data: {
+          id: pm.id,
+          projectId: null,
+          code: pm.code,
+          name: pm.name,
+          nameTa: pm.nameTa,
+          category: pm.category,
+          unit: pm.unit,
+          standardRate: pm.standardRate,
+          defaultGstRate: pm.defaultGstRate,
+          hsnCode: pm.hsnCode,
+          reorderLevel: pm.reorderLevel,
+          aliases: pm.aliases,
+          defaultWarehouseId: whMain.id,
+        },
+      });
+      await prisma.materialStockLedger.create({
+        data: {
+          projectId: null,
+          warehouseId: whMain.id,
+          materialId: createdMat.id,
+          movementType: StockMovementType.OPENING,
+          quantityDelta: pm.openingQty,
+          unitRate: pm.standardRate,
+          gstRate: pm.defaultGstRate,
+          taxableAmount: pm.openingQty * pm.standardRate,
+          totalCost: pm.openingQty * pm.standardRate,
+          materialCodeSnapshot: createdMat.code,
+          materialNameSnapshot: createdMat.name,
+          unitSnapshot: createdMat.unit,
+          referenceType: 'COMPANY_OPENING',
+          remarks: 'Central Warehouse Initial Stock',
+          recordedById: '20000000-0000-0000-0000-000000000001',
+        },
+      });
+    }
+  }
+
+  const vendor1Id = '80000000-0000-0000-0000-000000000001';
+  const vendor2Id = '80000000-0000-0000-0000-000000000002';
+  const existingV1 = await prisma.vendor.findFirst({ where: { id: vendor1Id } });
+  const v1 = existingV1 || (await prisma.vendor.create({
+    data: {
+      id: vendor1Id,
+      projectId: null,
+      vendorCode: 'VND-001',
+      name: 'ABC Cement & Quarry Suppliers',
+      gstNumber: '33AABCA1111C1Z5',
+      contactPerson: 'S. Murugan',
+      phone: '+91 98421 11100',
+      email: 'sales@abccement.in',
+      address: 'Industrial Estate, Trichy',
+      state: 'Tamil Nadu',
+      stateCode: '33',
+      vendorType: 'Cement & Aggregates',
+      paymentTerms: 'Net 30 Days',
+    },
+  }));
+  const existingV2 = await prisma.vendor.findFirst({ where: { id: vendor2Id } });
+  const v2 = existingV2 || (await prisma.vendor.create({
+    data: {
+      id: vendor2Id,
+      projectId: null,
+      vendorCode: 'VND-002',
+      name: 'Kaveri Steel & Masonry Traders',
+      gstNumber: '33AABCK2222K1Z8',
+      contactPerson: 'V. Natarajan',
+      phone: '+91 98422 22200',
+      email: 'orders@kaveristeel.in',
+      address: 'GKN Industrial Park, Salem',
+      state: 'Tamil Nadu',
+      stateCode: '33',
+      vendorType: 'Steel & Hardware',
+      paymentTerms: 'Net 15 Days',
+    },
+  }));
+
+  const mapPairs = [
+    { materialId: poolMatId, vendorId: v1.id, preferredRate: 395, leadTimeDays: 2 },
+    { materialId: '40000000-0000-0000-0000-000000000003', vendorId: v1.id, preferredRate: 48, leadTimeDays: 1 },
+    { materialId: '40000000-0000-0000-0000-000000000004', vendorId: v1.id, preferredRate: 42, leadTimeDays: 1 },
+    { materialId: '40000000-0000-0000-0000-000000000002', vendorId: v2.id, preferredRate: 63, leadTimeDays: 3 },
+    { materialId: '40000000-0000-0000-0000-000000000005', vendorId: v2.id, preferredRate: 9, leadTimeDays: 2 },
+  ];
+  for (const mp of mapPairs) {
+    const matExists = await prisma.material.findFirst({ where: { id: mp.materialId } });
+    if (matExists) {
+      await prisma.materialVendorMapping.upsert({
+        where: { materialId_vendorId: { materialId: mp.materialId, vendorId: mp.vendorId } },
+        update: {},
+        create: {
+          materialId: mp.materialId,
+          vendorId: mp.vendorId,
+          preferredRate: mp.preferredRate,
+          leadTimeDays: mp.leadTimeDays,
+          isPreferred: true,
+        },
+      });
+    }
+  }
+
+  // Ensure core Admin governance permissions cannot remain locked out in RolePermission overrides
+  await prisma.rolePermission.deleteMany({
+    where: {
+      role: UserRole.ADMIN,
+      permission: { in: ['admin:users:manage', 'admin:roles:manage', 'admin:orgs:manage'] },
+      allowed: false,
     },
   });
 

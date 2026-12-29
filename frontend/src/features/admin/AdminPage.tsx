@@ -24,6 +24,12 @@ interface AuditRow {
   project?: { code: string };
 }
 
+const PROTECTED_ADMIN_PERMS = new Set([
+  'admin:users:manage',
+  'admin:roles:manage',
+  'admin:orgs:manage',
+]);
+
 export function AdminPage() {
   const { t } = useTranslation();
   const { can } = useAuth();
@@ -48,30 +54,52 @@ export function AdminPage() {
   });
 
   const loadAll = async () => {
-    try {
-      if (can('admin:users:manage')) {
-        const [uRes, oRes] = await Promise.all([
-          api.get('/auth/users'),
-          api.get('/auth/organizations'),
-        ]);
-        setUsers(uRes.data?.data || []);
-        const orgList = oRes.data?.data || [];
-        setOrgs(orgList);
-        if (!newUser.organizationId && orgList.length > 0) {
-          setNewUser((f) => ({ ...f, organizationId: orgList[0].id }));
-        }
-      }
-      if (can('admin:roles:manage')) {
-        const mRes = await api.get('/auth/permissions');
-        setMatrixData(mRes.data?.data || null);
-      }
-      if (can('audit:read')) {
-        const aRes = await api.get('/audit');
-        setAuditLogs(aRes.data?.data || []);
-      }
-    } catch {
-      // Ignore role-restricted tabs
+    const tasks: Array<Promise<void>> = [];
+
+    if (can('admin:users:manage')) {
+      tasks.push(
+        Promise.allSettled([api.get('/auth/users'), api.get('/auth/organizations')]).then(
+          ([uRes, oRes]) => {
+            if (uRes.status === 'fulfilled') {
+              setUsers(uRes.value.data?.data || []);
+            } else {
+              const msg = (uRes.reason as { response?: { data?: { error?: string } } })?.response?.data?.error;
+              if (msg) setError(msg);
+            }
+            if (oRes.status === 'fulfilled') {
+              const orgList = oRes.value.data?.data || [];
+              setOrgs(orgList);
+              setNewUser((f) =>
+                !f.organizationId && orgList.length > 0 ? { ...f, organizationId: orgList[0].id } : f
+              );
+            }
+          }
+        )
+      );
     }
+
+    if (can('admin:roles:manage')) {
+      tasks.push(
+        api
+          .get('/auth/permissions')
+          .then((mRes) => setMatrixData(mRes.data?.data || null))
+          .catch((err: unknown) => {
+            const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+            if (msg) setError(msg);
+          })
+      );
+    }
+
+    if (can('audit:read')) {
+      tasks.push(
+        api
+          .get('/audit')
+          .then((aRes) => setAuditLogs(aRes.data?.data || []))
+          .catch(() => {})
+      );
+    }
+
+    await Promise.all(tasks);
   };
 
   useEffect(() => {
@@ -82,6 +110,10 @@ export function AdminPage() {
     e.preventDefault();
     setError('');
     setSuccess('');
+    if (!newUser.organizationId) {
+      setError('Select an organization before creating a user.');
+      return;
+    }
     try {
       await api.post('/auth/users', newUser);
       setSuccess(`User ${newUser.email} created.`);
@@ -96,8 +128,22 @@ export function AdminPage() {
   };
 
   const handleTogglePerm = async (role: string, permission: string, current: boolean) => {
-    await api.put('/auth/permissions', { role, permission, allowed: !current });
-    loadAll();
+    if (role === 'ADMIN' && current && PROTECTED_ADMIN_PERMS.has(permission)) {
+      setError(`Core Admin permission '${permission}' cannot be disabled.`);
+      return;
+    }
+    setError('');
+    setSuccess('');
+    try {
+      await api.put('/auth/permissions', { role, permission, allowed: !current });
+      setSuccess(`Updated ${role} permission '${permission}' to ${!current ? 'Allow' : 'Deny'}.`);
+      loadAll();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+          'Failed to update permission'
+      );
+    }
   };
 
   return (
@@ -274,18 +320,23 @@ export function AdminPage() {
                   <td className="p-2.5 font-mono text-slate-800">{perm}</td>
                   {Object.keys(matrixData.matrix).map((role) => {
                     const allowed = matrixData.matrix[role][perm];
+                    const isLockedAdminPerm = role === 'ADMIN' && PROTECTED_ADMIN_PERMS.has(perm);
                     return (
                       <td key={role} className="p-2.5 text-center">
                         <button
                           type="button"
+                          disabled={isLockedAdminPerm}
+                          title={isLockedAdminPerm ? 'Core Admin permission cannot be disabled' : undefined}
                           onClick={() => handleTogglePerm(role, perm, allowed)}
                           className={`px-2.5 py-1 rounded text-xs font-bold border ${
-                            allowed
+                            isLockedAdminPerm
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 cursor-not-allowed opacity-85'
+                              : allowed
                               ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                               : 'bg-slate-100 border-slate-300 text-slate-600'
                           }`}
                         >
-                          {allowed ? 'Allow' : 'Deny'}
+                          {isLockedAdminPerm ? 'Required' : allowed ? 'Allow' : 'Deny'}
                         </button>
                       </td>
                     );

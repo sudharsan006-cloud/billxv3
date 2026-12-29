@@ -32,6 +32,7 @@ vi.mock('../api/client', () => ({
 const mockedApi = api as unknown as {
   get: ReturnType<typeof vi.fn>;
   post: ReturnType<typeof vi.fn>;
+  put: ReturnType<typeof vi.fn>;
 };
 
 const adminUser = {
@@ -77,6 +78,10 @@ describe('Phase 1 Frontend Components, i18n & WCAG 2.1 AA Accessibility', () => 
                 projectType: 'ROADS',
                 location: 'Trichy',
                 clientName: 'NHAI',
+                contractNumber: 'CON-NH45-01',
+                projectLead: 'Arun PM',
+                contactMobile: '+91 98765 43210',
+                contactEmail: 'arun@billxv3.com',
                 contractValue: 50000000,
                 plannedProfit: 5000000,
                 plannedBudget: 45000000,
@@ -217,6 +222,64 @@ describe('Phase 1 Frontend Components, i18n & WCAG 2.1 AA Accessibility', () => 
       expect(screen.getByText('NH-45 Bypass')).toBeInTheDocument();
     });
     await runA11y(container);
+  });
+
+  it('supports Contract Number, Project Lead, Contact Mobile, Email id and click-to-edit existing project with axe-core a11y', async () => {
+    mockedApi.put.mockResolvedValue({ data: { success: true, data: { id: 'proj-1' } } });
+    const { container } = render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter>
+            <main>
+              <ProjectsPage />
+            </main>
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('NH-45 Bypass')).toBeInTheDocument();
+    });
+
+    // Click existing project card to open editable mode
+    fireEvent.click(screen.getByRole('button', { name: /Edit details for NH-45 Bypass/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Edit Project — NH-45/i)).toBeInTheDocument();
+    });
+
+    const contractInput = screen.getByLabelText(/Contract Number/i) as HTMLInputElement;
+    const leadInput = screen.getByLabelText(/Project Lead/i) as HTMLInputElement;
+    const mobileInput = screen.getByLabelText(/Contact Mobile Number/i) as HTMLInputElement;
+    const emailInput = screen.getByLabelText(/Email id/i) as HTMLInputElement;
+
+    expect(contractInput.value).toBe('CON-NH45-01');
+    expect(leadInput.value).toBe('Arun PM');
+    expect(mobileInput.value).toBe('+91 98765 43210');
+    expect(emailInput.value).toBe('arun@billxv3.com');
+
+    fireEvent.change(contractInput, { target: { value: 'CON-NH45-REV2' } });
+    fireEvent.change(leadInput, { target: { value: 'Karthik Lead' } });
+    fireEvent.change(mobileInput, { target: { value: '+91 99999 11111' } });
+    fireEvent.change(emailInput, { target: { value: 'karthik@billxv3.com' } });
+
+    await runA11y(container);
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    await waitFor(() => {
+      expect(mockedApi.put).toHaveBeenCalledWith(
+        '/projects/proj-1',
+        expect.objectContaining({
+          code: 'NH-45',
+          contractNumber: 'CON-NH45-REV2',
+          projectLead: 'Karthik Lead',
+          contactMobile: '+91 99999 11111',
+          contactEmail: 'karthik@billxv3.com',
+        })
+      );
+    });
   });
 
   it('BoqPage renders baseline BOQ table and passes axe-core a11y', async () => {

@@ -32,6 +32,22 @@ export async function listQueuedMutations(projectId?: string): Promise<OfflineMu
   return offlineDb.mutations.toArray();
 }
 
+export async function refreshOfflineBootstrap(projectId: string): Promise<unknown> {
+  const res = await api.get(`/sync/projects/${projectId}/bootstrap`);
+  const data = res.data?.data ?? null;
+  await offlineDb.bootstrap.put({
+    projectId,
+    syncedAt: res.data?.syncedAt || new Date().toISOString(),
+    data,
+  });
+  return data;
+}
+
+export async function getOfflineBootstrap(projectId: string): Promise<unknown> {
+  const cached = await offlineDb.bootstrap.get(projectId);
+  return cached?.data ?? null;
+}
+
 export async function flushOfflineQueue(projectId: string): Promise<{
   appliedCount: number;
   deduplicatedCount: number;
@@ -54,7 +70,7 @@ export async function flushOfflineQueue(projectId: string): Promise<{
     })),
   });
 
-  const { applied = [], deduplicated = [], conflicts = [] } = res.data || {};
+  const { applied = [], deduplicated = [], conflicts = [], errors = [] } = res.data || {};
   for (const a of applied as Array<{ clientSyncId: string }>) {
     await offlineDb.mutations.delete(a.clientSyncId);
   }
@@ -72,11 +88,17 @@ export async function flushOfflineQueue(projectId: string): Promise<{
       serverRecord: c.serverRecord,
     });
   }
+  for (const errItem of errors as Array<{ clientSyncId: string; error: string }>) {
+    await offlineDb.mutations.update(errItem.clientSyncId, {
+      status: 'CONFLICT',
+      conflictReason: errItem.error,
+    });
+  }
 
   return {
     appliedCount: applied.length,
     deduplicatedCount: deduplicated.length,
-    conflictCount: conflicts.length,
+    conflictCount: conflicts.length + errors.length,
   };
 }
 

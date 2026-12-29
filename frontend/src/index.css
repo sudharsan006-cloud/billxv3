@@ -7,8 +7,13 @@
   }
 
   /* WCAG 2.1 AA focus indicators & >= 1cm (44px) comfortable touch targets */
-  button, a, select, input, textarea {
+  button:not(.billx-compact-btn), a, select, input, textarea {
     min-height: 44px;
+  }
+
+  .billx-compact-btn {
+    min-height: 28px;
+    min-width: 28px;
   }
 
   input[type="checkbox"], input[type="radio"] {
@@ -17,7 +22,7 @@
   }
 
   :focus-visible {
-    outline: 3px solid #B45309;
+    outline: 2px solid #D97706;
     outline-offset: 2px;
   }
 }

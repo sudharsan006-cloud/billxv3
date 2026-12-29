@@ -18,7 +18,7 @@ const mockFindManyUsers = vi.fn();
 vi.mock('../config/prisma', () => ({
   prisma: {
     user: { findUnique: mockFindUniqueUser, findMany: mockFindManyUsers },
-    rolePermission: { findUnique: mockFindUniqueRolePerm },
+    rolePermission: { findUnique: mockFindUniqueRolePerm, upsert: vi.fn() },
     project: { findUnique: mockFindUniqueProject, findMany: mockFindManyProjects },
     projectMember: { findUnique: mockFindUniqueMember, findMany: vi.fn().mockResolvedValue([]) },
     investment: { findFirst: mockFindFirstInvestment },
@@ -202,6 +202,33 @@ describe('RBAC Permission Matrix & Server-Side Enforcement', () => {
       .send({ code: 'P-999', name: 'Blocked Project', contractValue: 100000, plannedProfit: 10000 });
 
     expect(res.status).toBe(403);
+  });
+
+  it('blocks revoking core Admin governance permissions via API (400) and keeps Admin lockout immunity', async () => {
+    mockFindUniqueUser.mockResolvedValue({
+      id: 'adm-1',
+      email: 'admin@billxv3.com',
+      name: 'System Admin',
+      role: UserRole.ADMIN,
+      organizationId: 'org-1',
+      preferredLanguage: 'en',
+      isActive: true,
+    });
+    mockFindUniqueRolePerm.mockResolvedValue({ allowed: false });
+
+    const token = makeToken('adm-1', UserRole.ADMIN);
+
+    const denyLockoutRes = await request(app)
+      .put('/api/auth/permissions')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ role: 'ADMIN', permission: PERMISSIONS.ADMIN_USERS_MANAGE, allowed: false });
+    expect(denyLockoutRes.status).toBe(400);
+
+    mockFindManyUsers.mockResolvedValueOnce([]);
+    const listRes = await request(app)
+      .get('/api/auth/users')
+      .set('Authorization', `Bearer ${token}`);
+    expect(listRes.status).toBe(200);
   });
 
   it('includes OWASP Helmet security headers on responses', async () => {

@@ -11,6 +11,10 @@ export interface RaBillExportPayload {
     code: string;
     name: string;
     clientName?: string | null;
+    contractNumber?: string | null;
+    projectLead?: string | null;
+    contactMobile?: string | null;
+    contactEmail?: string | null;
     workOrderNumber?: string | null;
   };
   contract: {
@@ -93,7 +97,13 @@ export async function generateRaBillExcel(bill: RaBillExportPayload): Promise<Bu
   wsAbs.getCell('A1').value = `RUNNING ACCOUNT BILL — ${bill.raCode} (${bill.stage})`;
   wsAbs.getCell('A1').font = { bold: true, size: 14 };
   wsAbs.addRow(['Project', `${bill.project.code} — ${bill.project.name}`]);
+  wsAbs.addRow(['Contract Number', bill.project.contractNumber ?? bill.contract.contractNumber ?? bill.project.workOrderNumber ?? '—']);
   wsAbs.addRow(['Client', bill.project.clientName ?? '—']);
+  wsAbs.addRow(['Project Lead', bill.project.projectLead ?? '—']);
+  wsAbs.addRow([
+    'Contact',
+    [bill.project.contactMobile, bill.project.contactEmail].filter(Boolean).join(' · ') || '—',
+  ]);
   wsAbs.addRow(['Contractor', bill.contract.organization.name]);
   wsAbs.addRow(['Period', `${bill.billPeriodFrom.toISOString().slice(0, 10)} to ${bill.billPeriodTo.toISOString().slice(0, 10)}`]);
   wsAbs.addRow([]);
@@ -178,6 +188,28 @@ export async function generateRaBillPdf(bill: RaBillExportPayload): Promise<Buff
     doc.moveDown(0.3);
     doc.fontSize(10).font('Helvetica');
     doc.text(`Project: ${bill.project.code} — ${bill.project.name}`);
+    const contractNo = bill.project.contractNumber ?? bill.contract.contractNumber ?? bill.project.workOrderNumber;
+    if (contractNo || bill.project.clientName) {
+      doc.text(
+        [
+          contractNo ? `Contract No: ${contractNo}` : null,
+          bill.project.clientName ? `Client: ${bill.project.clientName}` : null,
+        ]
+          .filter(Boolean)
+          .join('    |    ')
+      );
+    }
+    if (bill.project.projectLead || bill.project.contactMobile || bill.project.contactEmail) {
+      doc.text(
+        [
+          bill.project.projectLead ? `Project Lead: ${bill.project.projectLead}` : null,
+          bill.project.contactMobile ? `Mobile: ${bill.project.contactMobile}` : null,
+          bill.project.contactEmail ? `Email: ${bill.project.contactEmail}` : null,
+        ]
+          .filter(Boolean)
+          .join('    |    ')
+      );
+    }
     doc.text(`Contractor: ${bill.contract.organization.name}    |    Stage: ${bill.stage}`);
     doc.text(
       `Bill Period: ${bill.billPeriodFrom.toISOString().slice(0, 10)} to ${bill.billPeriodTo

@@ -50,6 +50,8 @@ export const corsMiddleware = cors((req, callback) => {
 export const authRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: env.NODE_ENV === 'test' ? 1000 : 25,
+  // Count only failed credential / token attempts so valid logins and token refreshes never self-lockout
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: {

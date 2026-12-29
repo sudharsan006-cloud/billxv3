@@ -263,7 +263,7 @@ describe('BillX V3.1 Frontend Pool, Project Selector, Manual BOQ & Test B Invent
     expect(screen.getByText('350')).toBeInTheDocument();
     expect(screen.getByText('Discrepancy: 50')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Vendors & Ledger/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Stock Movement/i }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Undo/i })).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /Undo/i }));
     await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());

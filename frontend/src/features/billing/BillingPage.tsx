@@ -47,6 +47,15 @@ interface RaBillRow {
   netPayable: string;
   certifiedAmount: string;
   paidAmount: string;
+  project?: {
+    code: string;
+    name: string;
+    clientName: string | null;
+    contractNumber?: string | null;
+    projectLead?: string | null;
+    contactMobile?: string | null;
+    contactEmail?: string | null;
+  };
   approvals?: Array<{
     id: string;
     actorRole: string;
@@ -384,6 +393,26 @@ export function BillingPage() {
                   {String(selectedBill.billPeriodFrom).slice(0, 10)} to{' '}
                   {String(selectedBill.billPeriodTo).slice(0, 10)}
                 </p>
+                {selectedBill.project &&
+                  (selectedBill.project.contractNumber ||
+                    selectedBill.project.projectLead ||
+                    selectedBill.project.contactMobile ||
+                    selectedBill.project.contactEmail) && (
+                    <p className="text-xs text-slate-500 mt-1">
+                      {[
+                        selectedBill.project.contractNumber
+                          ? `Contract: ${selectedBill.project.contractNumber}`
+                          : null,
+                        selectedBill.project.projectLead
+                          ? `Lead: ${selectedBill.project.projectLead}`
+                          : null,
+                        selectedBill.project.contactMobile || null,
+                        selectedBill.project.contactEmail || null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <button

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   FolderKanban,
   Boxes,
+  Database,
   FileSpreadsheet,
   ClipboardCheck,
   Ruler,
@@ -29,15 +30,14 @@ import {
 } from '../offline/syncService';
 import { OfflineMutationRecord } from '../offline/db';
 import { AssistantDrawer } from '../features/assistant/AssistantDrawer';
+import { PROJECTS_UPDATED_EVENT, ProjectSummary } from '../types/project';
 
-interface WorkspaceProjectSummary {
-  id: string;
-  code: string;
-  name: string;
-  projectType: string;
-  location?: string | null;
+type WorkspaceProjectSummary = Pick<
+  ProjectSummary,
+  'id' | 'code' | 'name' | 'projectType' | 'location' | 'contractNumber' | 'projectLead' | 'contactMobile' | 'contactEmail'
+> & {
   contractValue?: string | number;
-}
+};
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { t, i18n } = useTranslation();
@@ -60,19 +60,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .get('/projects')
-      .then((res) => {
-        if (cancelled) return;
-        const list: WorkspaceProjectSummary[] = Array.isArray(res.data?.data) ? res.data.data : [];
-        setProjectsList(list);
-        if (!urlProjectId && list.length > 0 && (!activeProjectId || !list.some((p) => p.id === activeProjectId))) {
-          setActiveProjectId(list[0].id);
-        }
-      })
-      .catch(() => {});
+    const fetchWorkspaceProjects = () => {
+      api
+        .get('/projects')
+        .then((res) => {
+          if (cancelled) return;
+          const list: WorkspaceProjectSummary[] = Array.isArray(res.data?.data) ? res.data.data : [];
+          setProjectsList(list);
+          if (!urlProjectId && list.length > 0 && (!activeProjectId || !list.some((p) => p.id === activeProjectId))) {
+            setActiveProjectId(list[0].id);
+          }
+        })
+        .catch(() => {});
+    };
+    fetchWorkspaceProjects();
+    window.addEventListener(PROJECTS_UPDATED_EVENT, fetchWorkspaceProjects);
     return () => {
       cancelled = true;
+      window.removeEventListener(PROJECTS_UPDATED_EVENT, fetchWorkspaceProjects);
     };
   }, [urlProjectId]);
 
@@ -169,6 +174,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       show: can('inventory:read'),
     },
     {
+      to: '/masters',
+      label: t('nav.masterData'),
+      icon: Database,
+      show:
+        can('master:read') ||
+        can('inventory:read') ||
+        can('supplier:read') ||
+        can('machinery:read') ||
+        can('fleet:read'),
+    },
+    {
       to: effectiveProjectId ? `/projects/${effectiveProjectId}/fleet` : '/projects',
       label: t('nav.fleet'),
       icon: Truck,
@@ -202,7 +218,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-slate-900 text-slate-100 border-r border-slate-800">
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 md:z-40 bg-slate-900 text-slate-100 border-r border-slate-800">
         <div className="p-5 border-b border-slate-800">
           <div className="text-xl font-bold tracking-tight text-amber-400">{t('app.name')}</div>
           <div className="text-xs text-slate-300 mt-0.5">{t('app.subtitle')}</div>
@@ -258,7 +274,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Column */}
       <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-40 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -291,8 +307,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {selectedProject && (
                   <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 bg-slate-100 px-2.5 py-1 rounded-md border border-slate-200">
                     <span className="font-semibold text-slate-800">{selectedProject.projectType}</span>
-                    {selectedProject.contractValue && (
+                    {selectedProject.contractValue !== undefined && (
                       <span>· ₹{Number(selectedProject.contractValue).toLocaleString('en-IN')}</span>
+                    )}
+                    {selectedProject.contractNumber && (
+                      <span className="hidden xl:inline font-mono text-slate-700">
+                        · {selectedProject.contractNumber}
+                      </span>
+                    )}
+                    {selectedProject.projectLead && (
+                      <span className="hidden 2xl:inline text-slate-700">
+                        · {selectedProject.projectLead}
+                      </span>
                     )}
                   </div>
                 )}

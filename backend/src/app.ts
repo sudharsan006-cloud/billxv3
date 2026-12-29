@@ -16,6 +16,8 @@ import siteReportRoutes from './modules/site-reports/siteReports.routes';
 import measurementRoutes from './modules/measurements/measurements.routes';
 import billingRoutes from './modules/billing/billing.routes';
 import inventoryRoutes from './modules/inventory/inventory.routes';
+import inventoryMastersRoutes from './modules/inventory/inventoryMasters.routes';
+import inventoryReportsRoutes from './modules/inventory/inventoryReports.routes';
 import poolRoutes from './modules/pool/pool.routes';
 import fleetRoutes from './modules/fleet/fleet.routes';
 import manpowerRoutes from './modules/manpower/manpower.routes';
@@ -78,6 +80,8 @@ export function createApp() {
   app.use('/api/site-reports', siteReportRoutes);
   app.use('/api/measurements', measurementRoutes);
   app.use('/api/billing', billingRoutes);
+  app.use('/api/inventory/masters', inventoryMastersRoutes);
+  app.use('/api/inventory/reports', inventoryReportsRoutes);
   app.use('/api/inventory', inventoryRoutes);
   app.use('/api/pool', poolRoutes);
   app.use('/api/fleet', fleetRoutes);

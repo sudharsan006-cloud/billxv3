@@ -11,7 +11,12 @@ import { authorize, checkRolePermission } from '../../middleware/rbac';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { authRateLimiter, verifyCsrfDoubleSubmit } from '../../middleware/security';
-import { ALL_PERMISSIONS, Permission, PERMISSIONS } from './permissions';
+import {
+  ALL_PERMISSIONS,
+  Permission,
+  PERMISSIONS,
+  PROTECTED_ADMIN_PERMISSIONS,
+} from './permissions';
 
 const router = Router();
 
@@ -418,6 +423,18 @@ router.put(
   validate({ body: updatePermissionSchema }),
   async (req, res) => {
     const { role, permission, allowed } = req.body;
+    if (
+      role === UserRole.ADMIN &&
+      !allowed &&
+      PROTECTED_ADMIN_PERMISSIONS.has(permission as Permission)
+    ) {
+      res.status(400).json({
+        success: false,
+        error: `Cannot revoke core Admin permission '${permission}' to prevent Admin lockout.`,
+      });
+      return;
+    }
+
     const saved = await prisma.rolePermission.upsert({
       where: { role_permission: { role, permission } },
       update: { allowed },

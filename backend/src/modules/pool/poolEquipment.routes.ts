@@ -9,13 +9,14 @@ import {
 import { prisma } from '../../config/prisma';
 import { HttpError, lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, userHasProjectAccess } from '../../middleware/rbac';
+import { authorize, authorizeAny, userHasProjectAccess } from '../../middleware/rbac';
 import { validateBoqItemsInProject } from '../../middleware/projectScopeValidation';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { computeCompanyEquipmentSummary, isServiceDue } from '../fleet/fleetMetrics';
 import { computeSparePartStock } from '../inventory/inventoryLedger';
+import { canViewInventoryValuation, isStorekeeperFinancialRedacted } from '../inventory/inventoryPermissions';
 
 const router = Router();
 
@@ -23,26 +24,69 @@ const companyEquipmentSchema = z.object({
   assetCode: z.string().min(2).max(50),
   assetType: z.string().min(2).max(60).default('MACHINERY'),
   name: z.string().min(2).max(150),
+  category: z.string().max(80).optional().nullable(),
+  brand: z.string().max(100).optional().nullable(),
   make: z.string().max(100).optional().nullable(),
   model: z.string().max(100).optional().nullable(),
   capacity: z.string().max(80).optional().nullable(),
   registrationNumber: z.string().max(80).optional().nullable(),
+  serialNumber: z.string().max(100).optional().nullable(),
   chassisNumber: z.string().max(80).optional().nullable(),
   manufactureYear: z.coerce.number().int().min(1950).max(2100).optional().nullable(),
+  purchaseDate: z.string().optional().nullable(),
+  purchaseValue: z.coerce.number().min(0).optional().nullable(),
+  vendorId: z.string().uuid().optional().nullable(),
+  gstRate: z.coerce.number().min(0).max(100).optional().nullable(),
+  currentWarehouseId: z.string().uuid().optional().nullable(),
+  warrantyExpiry: z.string().optional().nullable(),
   insuranceExpiry: z.string().optional().nullable(),
   ownerName: z.string().max(150).optional().nullable(),
   ownership: z.enum(['OWNED', 'RENTED']).default('OWNED'),
+  meterType: z.enum(['HOURS', 'KM']).default('HOURS'),
   hourlyRate: z.coerce.number().min(0).default(0),
   serviceIntervalHours: z.coerce.number().positive().default(250),
   currentMeterHours: z.coerce.number().min(0).default(0),
+  remarks: z.string().max(500).optional().nullable(),
 });
 
 const allocateEquipmentSchema = z.object({
   projectId: z.string().uuid(),
   boqItemId: z.string().uuid().optional().nullable(),
+  sourceWarehouseId: z.string().uuid().optional().nullable(),
+  allocationNumber: z.string().max(60).optional().nullable(),
   assignedFrom: z.string(),
   assignedTo: z.string().optional().nullable(),
+  expectedReturnDate: z.string().optional().nullable(),
+  startMeterReading: z.coerce.number().min(0).optional().nullable(),
   operatorName: z.string().max(120).optional().nullable(),
+  receivedByName: z.string().max(150).optional().nullable(),
+  remarks: z.string().max(400).optional().nullable(),
+});
+
+const returnEquipmentSchema = z.object({
+  returnDate: z.string(),
+  returningWarehouseId: z.string().uuid().optional().nullable(),
+  endMeterReading: z.coerce.number().min(0).optional().nullable(),
+  operatingHours: z.coerce.number().min(0).default(0),
+  idleHours: z.coerce.number().min(0).default(0),
+  fuelLitres: z.coerce.number().min(0).default(0),
+  fuelCost: z.coerce.number().min(0).default(0),
+  returnCondition: z.string().max(60).default('GOOD'),
+  damaged: z.boolean().default(false),
+  receivedByName: z.string().max(150).optional().nullable(),
+  remarks: z.string().max(400).optional().nullable(),
+});
+
+const poolSingleMaintenanceSchema = z.object({
+  maintenanceType: z.enum(['PREVENTIVE', 'BREAKDOWN', 'REPAIR']),
+  serviceDate: z.string(),
+  meterHoursAtService: z.coerce.number().min(0),
+  nextDueHours: z.coerce.number().min(0).optional().nullable(),
+  downtimeHours: z.coerce.number().min(0).default(0),
+  description: z.string().min(3).max(500),
+  cost: z.coerce.number().min(0).default(0),
+  performedBy: z.string().max(150).optional().nullable(),
+  partsUsedNotes: z.string().max(300).optional().nullable(),
 });
 
 const releaseEquipmentSchema = z.object({
@@ -94,10 +138,11 @@ function datesOverlap(aStart: Date, aEnd: Date | null, bStart: Date, bEnd: Date 
 router.get(
   '/equipment',
   authenticate,
-  authorize(PERMISSIONS.POOL_READ),
-  async (_req, res) => {
+  authorizeAny(PERMISSIONS.POOL_READ, PERMISSIONS.FLEET_READ),
+  async (req, res) => {
+    const activeOnly = req.query.activeOnly === 'true';
     const items = await prisma.equipment.findMany({
-      where: { projectId: null },
+      where: { projectId: null, ...(activeOnly ? { isActive: true } : {}) },
       orderBy: { assetCode: 'asc' },
       include: {
         assignments: {
@@ -109,6 +154,10 @@ router.get(
     });
 
     const summary = computeCompanyEquipmentSummary(items);
+    const redact = isStorekeeperFinancialRedacted(
+      req.auth!.role,
+      await canViewInventoryValuation(req.auth!.role)
+    );
     const nowMs = Date.now();
     const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
 
@@ -125,19 +174,30 @@ router.get(
         assetCode: eq.assetCode,
         assetType: eq.assetType || 'MACHINERY',
         name: eq.name,
+        category: eq.category ?? null,
+        brand: eq.brand ?? null,
         make: eq.make,
         model: eq.model,
         capacity: eq.capacity,
         registrationNumber: eq.registrationNumber || null,
+        serialNumber: eq.serialNumber ?? null,
         chassisNumber: eq.chassisNumber || null,
         manufactureYear: eq.manufactureYear ?? null,
+        purchaseDate: eq.purchaseDate ?? null,
+        purchaseValue: redact ? null : eq.purchaseValue !== null && eq.purchaseValue !== undefined ? Number(eq.purchaseValue) : null,
+        vendorId: eq.vendorId ?? null,
+        currentWarehouseId: eq.currentWarehouseId ?? null,
+        warrantyExpiry: eq.warrantyExpiry ?? null,
         insuranceExpiry: eq.insuranceExpiry || null,
         insuranceExpiringSoon,
         ownerName: eq.ownerName || null,
         ownership: eq.ownership,
-        hourlyRate: Number(eq.hourlyRate),
+        meterType: eq.meterType || 'HOURS',
+        hourlyRate: redact ? null : Number(eq.hourlyRate),
         currentMeterHours: currentHours,
         nextServiceHours: nextHours,
+        serviceIntervalHours: Number(eq.serviceIntervalHours ?? 250),
+        remarks: eq.remarks ?? null,
         ...serviceAlert,
         status: eq.status,
         activeAllocation: activeAlloc,
@@ -147,6 +207,7 @@ router.get(
 
     res.json({
       success: true,
+      financialRedacted: redact,
       summary,
       data,
     });
@@ -156,7 +217,7 @@ router.get(
 router.post(
   '/equipment',
   authenticate,
-  authorize(PERMISSIONS.POOL_MANAGE),
+  authorizeAny(PERMISSIONS.POOL_MANAGE, PERMISSIONS.FLEET_MANAGE, PERMISSIONS.MACHINERY_MANAGE),
   validate({ body: companyEquipmentSchema }),
   async (req, res) => {
     const body = req.body as z.infer<typeof companyEquipmentSchema>;
@@ -174,19 +235,30 @@ router.post(
         assetCode: body.assetCode.toUpperCase(),
         assetType: body.assetType.toUpperCase(),
         name: body.name,
-        make: body.make || null,
+        category: body.category || 'GENERAL',
+        brand: body.brand || body.make || null,
+        make: body.make || body.brand || null,
         model: body.model || null,
         capacity: body.capacity || null,
-        registrationNumber: body.registrationNumber || null,
+        registrationNumber: body.registrationNumber ? body.registrationNumber.toUpperCase() : null,
+        serialNumber: body.serialNumber || null,
         chassisNumber: body.chassisNumber || null,
         manufactureYear: body.manufactureYear ?? null,
+        purchaseDate: body.purchaseDate ? new Date(body.purchaseDate) : null,
+        purchaseValue: body.purchaseValue ?? 0,
+        vendorId: body.vendorId || null,
+        gstRate: body.gstRate ?? 18,
+        currentWarehouseId: body.currentWarehouseId || null,
+        warrantyExpiry: body.warrantyExpiry ? new Date(body.warrantyExpiry) : null,
         insuranceExpiry: body.insuranceExpiry ? new Date(body.insuranceExpiry) : null,
         ownerName: body.ownerName || null,
         ownership: body.ownership as OwnershipType,
+        meterType: body.meterType,
         hourlyRate: body.hourlyRate,
         serviceIntervalHours: body.serviceIntervalHours,
         currentMeterHours: body.currentMeterHours,
         nextServiceHours: body.currentMeterHours + body.serviceIntervalHours,
+        remarks: body.remarks || null,
         status: EquipmentStatus.ACTIVE,
       },
     });
@@ -209,7 +281,7 @@ router.post(
 router.post(
   '/equipment/:equipmentId/allocate',
   authenticate,
-  authorize(PERMISSIONS.POOL_ALLOCATE),
+  authorizeAny(PERMISSIONS.POOL_ALLOCATE, PERMISSIONS.MACHINERY_ALLOCATE),
   validate({ body: allocateEquipmentSchema }),
   async (req, res) => {
     const equipmentId = req.params.equipmentId;
@@ -222,7 +294,7 @@ router.post(
 
     const reqFrom = new Date(body.assignedFrom);
     const reqTo = body.assignedTo ? new Date(body.assignedTo) : null;
-    if (reqTo && reqTo < reqFrom) {
+    if (Number.isNaN(reqFrom.getTime()) || (reqTo && (Number.isNaN(reqTo.getTime()) || reqTo < reqFrom))) {
       res.status(400).json({ success: false, error: 'assignedTo cannot precede assignedFrom.' });
       return;
     }
@@ -242,7 +314,13 @@ router.post(
       if (!eq) {
         throw new HttpError(404, 'Equipment not found.');
       }
-      if (eq.status !== EquipmentStatus.ACTIVE) {
+      if (eq.isActive === false) {
+        throw new HttpError(400, `Asset ${eq.assetCode} is deactivated and cannot be allocated.`);
+      }
+      if (eq.projectId !== null && eq.projectId !== undefined) {
+        throw new HttpError(400, 'This equipment is owned by a specific project, not the central pool.');
+      }
+      if (eq.status === EquipmentStatus.MAINTENANCE || eq.status === EquipmentStatus.BROKEN) {
         throw new HttpError(
           400,
           `Asset ${eq.assetCode} is currently ${eq.status} and cannot be allocated.`
@@ -264,15 +342,29 @@ router.post(
         );
       }
 
+      if (eq.status !== EquipmentStatus.ACTIVE) {
+        throw new HttpError(
+          400,
+          `Asset ${eq.assetCode} is currently ${eq.status} and cannot be allocated.`
+        );
+      }
+
       return tx.equipmentAssignment.create({
         data: {
           projectId: body.projectId,
           equipmentId: eq.id,
           boqItemId: body.boqItemId || null,
+          sourceWarehouseId: body.sourceWarehouseId || eq.currentWarehouseId || null,
+          allocationNumber: body.allocationNumber || null,
           assignedFrom: reqFrom,
           assignedTo: reqTo,
+          expectedReturnDate: body.expectedReturnDate ? new Date(body.expectedReturnDate) : reqTo,
+          startMeterReading: body.startMeterReading ?? eq.currentMeterHours ?? 0,
           operatorName: body.operatorName || null,
           assignedById: req.auth!.userId,
+          issuedById: req.auth!.userId,
+          receivedByName: body.receivedByName || null,
+          remarks: body.remarks || null,
           status: 'ACTIVE',
         },
         include: { project: { select: { code: true, name: true } }, equipment: true },
@@ -292,6 +384,275 @@ router.post(
     });
 
     res.status(201).json({ success: true, data: alloc });
+  }
+);
+
+router.post(
+  '/equipment/:equipmentId/return',
+  authenticate,
+  authorizeAny(PERMISSIONS.POOL_MANAGE, PERMISSIONS.FLEET_MANAGE, PERMISSIONS.POOL_ALLOCATE),
+  validate({ body: returnEquipmentSchema }),
+  async (req, res) => {
+    const equipmentId = req.params.equipmentId;
+    const body = req.body as z.infer<typeof returnEquipmentSchema>;
+    const returnDt = new Date(body.returnDate);
+    if (Number.isNaN(returnDt.getTime())) {
+      res.status(400).json({ success: false, error: 'Invalid return date.' });
+      return;
+    }
+
+    const result = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'Equipment', equipmentId);
+      const eq = await tx.equipment.findUnique({
+        where: { id: equipmentId },
+        include: {
+          assignments: {
+            where: { status: 'ACTIVE' },
+            orderBy: { assignedFrom: 'desc' },
+            take: 1,
+          },
+        },
+      });
+      if (!eq) throw new HttpError(404, 'Equipment not found.');
+
+      const activeAlloc = eq.assignments[0];
+      if (!activeAlloc) {
+        throw new HttpError(400, `Asset ${eq.assetCode} has no active project allocation to return.`);
+      }
+
+      const hasAccess = await userHasProjectAccess(req.auth!.userId, req.auth!.role, activeAlloc.projectId);
+      if (!hasAccess) {
+        throw new HttpError(403, 'Forbidden for allocated project.');
+      }
+
+      const baselineMeter = Number(activeAlloc.startMeterReading ?? eq.currentMeterHours ?? 0);
+      if (body.endMeterReading !== null && body.endMeterReading !== undefined && body.endMeterReading < baselineMeter) {
+        throw new HttpError(
+          400,
+          `Final meter reading (${body.endMeterReading}) cannot be less than starting meter (${baselineMeter}).`
+        );
+      }
+
+      const finalMeter =
+        body.endMeterReading !== null && body.endMeterReading !== undefined
+          ? body.endMeterReading
+          : Math.max(Number(eq.currentMeterHours), baselineMeter + body.operatingHours);
+      const isDamaged =
+        body.damaged || body.returnCondition.toUpperCase() === 'DAMAGED' || body.returnCondition.toUpperCase() === 'BREAKDOWN';
+      const nextEqStatus = isDamaged ? EquipmentStatus.MAINTENANCE : EquipmentStatus.ACTIVE;
+
+      const returnedAlloc = await tx.equipmentAssignment.update({
+        where: { id: activeAlloc.id },
+        data: {
+          status: isDamaged ? 'RELEASED_MAINTENANCE' : 'COMPLETED',
+          assignedTo: returnDt,
+          returnDate: returnDt,
+          releasedAt: returnDt,
+          releaseReason: body.remarks || `Returned (${body.returnCondition})`,
+          endMeterReading: finalMeter,
+          returnCondition: body.returnCondition,
+          damaged: isDamaged,
+          receivedByName: body.receivedByName || activeAlloc.receivedByName || null,
+          remarks: body.remarks || activeAlloc.remarks,
+        },
+        include: { project: { select: { id: true, code: true, name: true } } },
+      });
+
+      const updatedEquipment = await tx.equipment.update({
+        where: { id: eq.id },
+        data: {
+          currentMeterHours: finalMeter,
+          currentWarehouseId: body.returningWarehouseId || activeAlloc.sourceWarehouseId || eq.currentWarehouseId || null,
+          status: nextEqStatus,
+        },
+      });
+
+      if (body.operatingHours > 0 || body.idleHours > 0 || body.fuelLitres > 0) {
+        const rentalCost = Math.round(body.operatingHours * Number(eq.hourlyRate) * 100) / 100;
+        await tx.equipmentLog.create({
+          data: {
+            projectId: activeAlloc.projectId,
+            equipmentId: eq.id,
+            logDate: returnDt,
+            productiveHours: body.operatingHours,
+            idleHours: body.idleHours,
+            downtimeHours: 0,
+            fuelLitres: body.fuelLitres,
+            fuelCost: body.fuelCost,
+            rentalOrOpCost: rentalCost,
+            tripPurpose: body.remarks || `Return usage log (${body.returnCondition})`,
+            recordedById: req.auth!.userId,
+          },
+        });
+      }
+
+      if (isDamaged) {
+        await tx.equipmentMaintenance.create({
+          data: {
+            projectId: activeAlloc.projectId,
+            equipmentId: eq.id,
+            maintenanceType: MaintenanceType.BREAKDOWN,
+            serviceDate: returnDt,
+            meterHoursAtService: finalMeter,
+            nextDueHours: Number(finalMeter) + Number(eq.serviceIntervalHours || 250),
+            downtimeHours: 0,
+            description: body.remarks || `Returned with condition ${body.returnCondition}; queued for maintenance inspection.`,
+            cost: 0,
+            performedBy: body.receivedByName || 'Yard Inspection',
+            status: 'SCHEDULED',
+          },
+        });
+      }
+
+      return { activeAlloc, returnedAlloc, updatedEquipment, isDamaged, finalMeter };
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId: result.activeAlloc.projectId,
+      action: 'EQUIPMENT_RETURN',
+      resourceType: 'EquipmentAssignment',
+      resourceId: result.activeAlloc.id,
+      status: 'SUCCESS',
+      req,
+      metadata: { damaged: result.isDamaged, finalMeter: result.finalMeter, returnCondition: body.returnCondition },
+    });
+
+    res.json({ success: true, data: { returnedAlloc: result.returnedAlloc, updatedEquipment: result.updatedEquipment } });
+  }
+);
+
+router.get(
+  '/equipment/:equipmentId/maintenance',
+  authenticate,
+  authorizeAny(PERMISSIONS.POOL_READ, PERMISSIONS.FLEET_READ),
+  async (req, res) => {
+    const eq = await prisma.equipment.findUnique({
+      where: { id: req.params.equipmentId },
+      include: {
+        maintenances: {
+          orderBy: { serviceDate: 'desc' },
+          include: { project: { select: { id: true, code: true, name: true } } },
+        },
+        assignments: {
+          orderBy: { assignedFrom: 'desc' },
+          take: 25,
+          include: { project: { select: { id: true, code: true, name: true } } },
+        },
+      },
+    });
+    if (!eq) {
+      res.status(404).json({ success: false, error: 'Equipment not found.' });
+      return;
+    }
+
+    const redact = isStorekeeperFinancialRedacted(
+      req.auth!.role,
+      await canViewInventoryValuation(req.auth!.role)
+    );
+
+    res.json({
+      success: true,
+      financialRedacted: redact,
+      data: {
+        ...eq,
+        hourlyRate: redact ? null : Number(eq.hourlyRate),
+        purchaseValue: redact ? null : eq.purchaseValue !== null ? Number(eq.purchaseValue) : null,
+        maintenanceLogs: eq.maintenances.map((m) => ({
+          ...m,
+          cost: redact ? null : Number(m.cost),
+        })),
+      },
+    });
+  }
+);
+
+router.post(
+  '/equipment/:equipmentId/maintenance',
+  authenticate,
+  authorizeAny(PERMISSIONS.POOL_MANAGE, PERMISSIONS.FLEET_MANAGE),
+  validate({ body: poolSingleMaintenanceSchema }),
+  async (req, res) => {
+    const equipmentId = req.params.equipmentId;
+    const body = req.body as z.infer<typeof poolSingleMaintenanceSchema>;
+    const serviceDt = new Date(body.serviceDate);
+    if (Number.isNaN(serviceDt.getTime())) {
+      res.status(400).json({ success: false, error: 'Invalid service date.' });
+      return;
+    }
+
+    const eq = await prisma.equipment.findUnique({
+      where: { id: equipmentId },
+      include: { assignments: { where: { status: 'ACTIVE' }, take: 1 } },
+    });
+    if (!eq) {
+      res.status(404).json({ success: false, error: 'Equipment not found.' });
+      return;
+    }
+    if (eq.projectId) {
+      const hasAccess = await userHasProjectAccess(req.auth!.userId, req.auth!.role, eq.projectId);
+      if (!hasAccess) {
+        res.status(403).json({ success: false, error: 'Forbidden for target project equipment.' });
+        return;
+      }
+    }
+
+    const linkedProjectId = eq.projectId || eq.assignments[0]?.projectId || null;
+    const nextDue = body.nextDueHours ?? Number(body.meterHoursAtService) + Number(eq.serviceIntervalHours || 250);
+    const nextStatus =
+      body.maintenanceType === 'BREAKDOWN' ? EquipmentStatus.MAINTENANCE : EquipmentStatus.ACTIVE;
+
+    const record = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'Equipment', eq.id);
+      if (nextStatus === EquipmentStatus.MAINTENANCE) {
+        await tx.equipmentAssignment.updateMany({
+          where: { equipmentId: eq.id, status: 'ACTIVE' },
+          data: { status: 'RELEASED_MAINTENANCE', assignedTo: serviceDt, releasedAt: serviceDt },
+        });
+      }
+
+      const maint = await tx.equipmentMaintenance.create({
+        data: {
+          projectId: linkedProjectId,
+          equipmentId: eq.id,
+          maintenanceType: body.maintenanceType as MaintenanceType,
+          serviceDate: serviceDt,
+          meterHoursAtService: body.meterHoursAtService,
+          nextDueHours: nextDue,
+          downtimeHours: body.downtimeHours,
+          description: body.description,
+          cost: body.cost,
+          performedBy: body.performedBy || null,
+          partsUsedNotes: body.partsUsedNotes || null,
+        },
+      });
+
+      await tx.equipment.update({
+        where: { id: eq.id },
+        data: {
+          status: nextStatus,
+          currentMeterHours: Math.max(Number(eq.currentMeterHours), body.meterHoursAtService),
+          nextServiceHours: nextDue,
+        },
+      });
+
+      return maint;
+    });
+
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId: linkedProjectId,
+      action: 'POOL_EQUIPMENT_MAINTENANCE',
+      resourceType: 'EquipmentMaintenance',
+      resourceId: record.id,
+      status: 'SUCCESS',
+      req,
+      metadata: { maintenanceType: body.maintenanceType, nextStatus },
+    });
+
+    res.status(201).json({ success: true, data: record });
   }
 );
 

@@ -146,8 +146,27 @@ export function BoqPage() {
   const [editorTab, setEditorTab] = useState<'excel' | 'universal' | 'manual'>('excel');
   const [manualLabel, setManualLabel] = useState('Manual Baseline BOQ');
   const [manualSections, setManualSections] = useState<ManualBoqSection[]>([]);
+  const [unitOptions, setUnitOptions] = useState<string[]>(IS1200_COMMON_UNITS);
   const [columnInspection, setColumnInspection] = useState<ColumnInspectionState | null>(null);
   const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    api
+      .get('/inventory/masters/units')
+      .then((res) => {
+        const list: Array<{ code?: string }> = Array.isArray(res.data?.data) ? res.data.data : [];
+        if (list.length > 0) {
+          const merged = Array.from(
+            new Set([
+              ...list.map((u) => String(u.code || '').trim()).filter(Boolean),
+              ...IS1200_COMMON_UNITS,
+            ])
+          );
+          setUnitOptions(merged);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const loadBoq = async (versionId?: string) => {
     const seq = ++loadSeqRef.current;
@@ -857,7 +876,7 @@ export function BoqPage() {
                                   onChange={(e) => updateManualItem(secIdx, rIdx, 'unit', e.target.value)}
                                   className="px-2 py-1 rounded border border-slate-300 bg-white"
                                 >
-                                  {IS1200_COMMON_UNITS.map((u) => (
+                                  {unitOptions.map((u) => (
                                     <option key={u} value={u}>{u}</option>
                                   ))}
                                 </select>

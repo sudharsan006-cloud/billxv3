@@ -16,6 +16,7 @@
   "nav": {
     "projects": "Projects",
     "companyPool": "Company Pool",
+    "masterData": "Master Data",
     "boq": "BOQ",
     "siteReports": "Site Reports",
     "measurements": "Measurements",
@@ -45,9 +46,15 @@
   "projects": {
     "title": "Projects",
     "newProject": "New Project",
+    "editProject": "Edit Project",
     "code": "Project Code",
     "name": "Project Name",
     "type": "Project Type",
+    "contractNumber": "Contract Number",
+    "projectLead": "Project Lead",
+    "contactMobile": "Contact Mobile Number",
+    "contactEmail": "Email id",
+    "status": "Project Status",
     "contractValue": "Contract Value (INR)",
     "plannedProfit": "Planned Profit (INR)",
     "plannedBudget": "Planned Budget (INR)",
@@ -138,9 +145,23 @@
   "inventory": {
     "title": "Inventory & Procurement",
     "subtitle": "Project-allocated materials, site receipts, consumption, returns & reconciliation (This Project)",
-    "stockBalance": "Stock & Issues",
-    "poGrn": "Purchase Orders & GRN",
-    "vendorsLedger": "Vendors & Ledger",
+    "dashboardTab": "Inventory Dashboard",
+    "materialsInventoryTab": "Materials Inventory",
+    "machineryInventoryTab": "Machinery Inventory",
+    "procurementTab": "Procurement",
+    "stockMovementTab": "Stock Movement",
+    "projectAllocationTab": "Project Allocation",
+    "stockBalance": "Materials Inventory",
+    "poGrn": "Procurement (PR / PO / GRN)",
+    "vendorsLedger": "Suppliers & Ledger",
+    "mastersTab": "Master Data",
+    "reportsTab": "Inventory Reports",
+    "materialsIn": "Materials IN",
+    "materialsOut": "Materials OUT",
+    "transfers": "Material Transfers",
+    "returns": "Material Returns",
+    "consumption": "Site Consumption",
+    "bulkEntry": "Bulk Movement Entry",
     "recordMovement": "Issue / Receipt / Return / Waste",
     "reconcile": "Physical Stock Reconciliation",
     "requestMaterial": "Request Material from Company Pool",
@@ -157,12 +178,16 @@
     "reversed": "Reversed",
     "confirmMovementTitle": "Confirm Stock Movement",
     "confirmUndoTitle": "Confirm Ledger Reversal",
-    "confirmUndoMessage": "This will post an immutable compensating REVERSAL entry and cannot be erased. Confirm?"
+    "confirmUndoMessage": "This will post an immutable compensating REVERSAL entry and cannot be erased. Confirm?",
+    "redactedNotice": "Financial costs & valuation hidden for Storekeeper role"
   },
   "pool": {
     "title": "Company-Wide Resource Pool",
     "subtitle": "Central material store, unified company asset register, maintenance, manpower & reversible ledger (All Projects)",
     "materialsTab": "Materials Pool",
+    "materialsInTab": "Central Materials IN",
+    "transfersTab": "Transfers & Bulk Allocate",
+    "mastersTab": "Master Data Setup",
     "fleetTab": "Fleet & Lorries",
     "maintenanceTab": "Maintenance & Alerts",
     "workersTab": "Manpower Workers",
@@ -185,7 +210,8 @@
     "history": "History",
     "confirmAllocTitle": "Confirm Resource Allocation",
     "confirmStatusTitle": "Confirm Asset Status Change",
-    "lowStockWarning": "Warning: Remaining pool stock is at or below reorder level."
+    "lowStockWarning": "Warning: Remaining pool stock is at or below reorder level.",
+    "reportsTab": "Inventory Reports"
   },
   "workspace": {
     "activeProject": "Active Project",
@@ -193,12 +219,20 @@
     "companyContext": "Company Inventory (All Projects)",
     "projectContext": "Project Workspace (This Project)"
   },
+  "masters": {
+    "title": "Global Master Data",
+    "subtitle": "Central company-level catalog for Units, Categories, GST, Warehouses, Materials, Material–Supplier Mappings, Suppliers & Machinery"
+  },
   "fleet": {
     "title": "Fleet, Machinery & Maintenance",
     "subtitle": "Assigned company assets, usage hours, fuel (This Project), preventive service & spares",
     "fuelLabel": "Fuel Usage (This Project)",
     "hoursLabel": "Productive Hours (This Project)",
-    "opCostLabel": "Op Cost (This Project)"
+    "opCostLabel": "Op Cost (This Project)",
+    "machineryIn": "Register / Machinery IN",
+    "dailyUsage": "Usage Logs & Bulk Entry",
+    "maintenance": "Maintenance & Repairs",
+    "returns": "Machinery Return"
   },
   "manpower": {
     "title": "Manpower & Direct Expenses"

@@ -35,6 +35,7 @@ async function applyMigrations(db) {
 
   // If DB was initialized before _billx_local_migrations existed, inspect core table presence cleanly
   const userTbl = await db.query(`SELECT to_regclass('public."User"') AS tbl`);
+  const workerTbl = await db.query(`SELECT to_regclass('public."Worker"') AS tbl`);
   const mediaTbl = await db.query(`SELECT to_regclass('public."MediaAttachment"') AS tbl`);
 
   const dirs = fs
@@ -47,6 +48,10 @@ async function applyMigrations(db) {
     if (applied.has(dir)) continue;
 
     if (dir === '0001_init' && userTbl.rows[0]?.tbl) {
+      await db.query('INSERT INTO _billx_local_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING', [dir]);
+      continue;
+    }
+    if (dir === '0002_company_pool_and_allocations' && workerTbl.rows[0]?.tbl) {
       await db.query('INSERT INTO _billx_local_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING', [dir]);
       continue;
     }

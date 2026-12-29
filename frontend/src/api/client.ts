@@ -27,6 +27,17 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+let refreshPromise: Promise<string | null> | null = null;
+
+function clearAuthAndRedirectToLogin() {
+  localStorage.removeItem('billx_v3_token');
+  localStorage.removeItem('billx_v3_user');
+  localStorage.removeItem('billx_v3_csrf');
+  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+    window.location.href = '/login';
+  }
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -38,29 +49,52 @@ api.interceptors.response.use(
       !String(originalRequest?.url || '').includes('/auth/refresh')
     ) {
       originalRequest._retry = true;
-      try {
-        const csrf = localStorage.getItem('billx_v3_csrf');
-        const res = await axios.post(
-          `${baseURL}/auth/refresh`,
-          {},
-          {
-            withCredentials: true,
-            headers: csrf ? { 'X-CSRF-Token': csrf } : {},
-          }
-        );
-        if (res.data?.accessToken) {
-          localStorage.setItem('billx_v3_token', res.data.accessToken);
-          originalRequest.headers.Authorization = `Bearer ${res.data.accessToken}`;
-          return api(originalRequest);
-        }
-      } catch {
-        localStorage.removeItem('billx_v3_token');
-        localStorage.removeItem('billx_v3_user');
-        localStorage.removeItem('billx_v3_csrf');
-        if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-          window.location.href = '/login';
-        }
+      const hasSession = Boolean(
+        localStorage.getItem('billx_v3_token') || localStorage.getItem('billx_v3_csrf')
+      );
+      if (!hasSession) {
+        clearAuthAndRedirectToLogin();
+        return Promise.reject(error);
       }
+
+      if (!refreshPromise) {
+        refreshPromise = (async () => {
+          try {
+            const csrf = localStorage.getItem('billx_v3_csrf');
+            const res = await axios.post(
+              `${baseURL}/auth/refresh`,
+              {},
+              {
+                withCredentials: true,
+                headers: csrf ? { 'X-CSRF-Token': csrf } : {},
+              }
+            );
+            const nextToken = res.data?.accessToken as string | undefined;
+            if (nextToken) {
+              localStorage.setItem('billx_v3_token', nextToken);
+              return nextToken;
+            }
+            return null;
+          } catch {
+            return null;
+          } finally {
+            refreshPromise = null;
+          }
+        })();
+      }
+
+      const nextToken = await refreshPromise;
+      if (nextToken) {
+        if (originalRequest.headers && typeof originalRequest.headers.set === 'function') {
+          originalRequest.headers.set('Authorization', `Bearer ${nextToken}`);
+        } else {
+          originalRequest.headers = originalRequest.headers || {};
+          originalRequest.headers.Authorization = `Bearer ${nextToken}`;
+        }
+        return api(originalRequest);
+      }
+
+      clearAuthAndRedirectToLogin();
     }
     return Promise.reject(error);
   }
