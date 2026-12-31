@@ -1163,9 +1163,33 @@ router.get(
       res.status(404).json({ success: false, error: 'Material not found in project.' });
       return;
     }
+    const canSeeValuation = await canViewInventoryValuation(req.auth!.role);
+    const financialRedacted = isStorekeeperFinancialRedacted(req.auth!.role, canSeeValuation);
     const isCompanyPool = material.projectId === null;
+    const rawSummary = isCompanyPool
+      ? computeProjectPoolMaterialSummary(material.stockLedger, projectId)
+      : computeStockSummary(material.stockLedger);
+    const summary =
+      financialRedacted && !isCompanyPool
+        ? {
+            ...rawSummary,
+            avgUnitRate: null,
+            totalIssuedCost: null,
+            totalWastedCost: null,
+          }
+        : rawSummary;
+    const ledger = financialRedacted
+      ? material.stockLedger.map((r) => ({
+          ...r,
+          unitRate: null,
+          taxableAmount: null,
+          gstAmount: null,
+          totalCost: null,
+        }))
+      : material.stockLedger;
     res.json({
       success: true,
+      financialRedacted,
       data: {
         material: {
           id: material.id,
@@ -1175,10 +1199,8 @@ router.get(
           unit: material.unit,
           isCompanyPool,
         },
-        summary: isCompanyPool
-          ? computeProjectPoolMaterialSummary(material.stockLedger, projectId)
-          : computeStockSummary(material.stockLedger),
-        ledger: material.stockLedger,
+        summary,
+        ledger,
       },
     });
   }

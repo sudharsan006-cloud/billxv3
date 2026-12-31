@@ -270,6 +270,7 @@
     "thinking": "Fetching live data from database...",
     "inputPlaceholder": "Ask about BOQ, RA bills, stock, fleet, EVM...",
     "sendLabel": "Send question",
-    "errorFallback": "Could not fetch answer right now. Please try again."
+    "errorFallback": "Could not fetch answer right now. Please try again.",
+    "externalAiNotice": "Your question is sent to an external AI service"
   }
 }

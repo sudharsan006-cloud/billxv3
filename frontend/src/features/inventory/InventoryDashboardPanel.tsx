@@ -270,7 +270,10 @@ export function InventoryDashboardPanel({ fixedProjectId }: { fixedProjectId?: s
             <div className="bg-white rounded-xl border border-slate-200 p-4">
               <div className="text-xs font-semibold text-slate-500">Total Stock Value</div>
               <div className="text-2xl font-bold text-slate-900 mt-1">
-                {data.kpis.totalMaterialStockValue === null
+                {redacted ||
+                data.kpis.totalMaterialStockValue === null ||
+                data.kpis.totalMaterialStockValue === undefined ||
+                Number.isNaN(Number(data.kpis.totalMaterialStockValue))
                   ? 'REDACTED'
                   : `₹${data.kpis.totalMaterialStockValue.toLocaleString('en-IN')}`}
               </div>

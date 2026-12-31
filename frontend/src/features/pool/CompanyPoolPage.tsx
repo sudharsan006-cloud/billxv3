@@ -111,7 +111,8 @@ interface PoolLedgerRow {
   id: string;
   movementType: string;
   quantityDelta: string | number;
-  totalCost: string | number;
+  unitRate?: string | number | null;
+  totalCost: string | number | null;
   batchNo?: string | null;
   isReversed?: boolean;
   reversedTransactionId?: string | null;
@@ -636,14 +637,28 @@ export function CompanyPoolPage() {
     setError('');
     try {
       const res = await api.get(`/pool/materials/${m.id}/history`);
+      const histRedacted = financialRedacted || Boolean(res.data?.financialRedacted);
+      const matData = res.data?.data?.material;
+      const sumData = res.data?.data?.summary;
+      const formatMoney = (v: unknown) =>
+        histRedacted || v === null || v === undefined || Number.isNaN(Number(v))
+          ? 'REDACTED'
+          : `₹${Number(v).toLocaleString('en-IN')}`;
       const rows = (res.data?.data?.ledger || []).map((r: PoolLedgerRow) => ({
         id: r.id,
         label: `${r.movementType} (${Number(r.quantityDelta) > 0 ? `+${r.quantityDelta}` : r.quantityDelta} ${m.unit})`,
-        detail: `${r.project ? r.project.code : 'CENTRAL POOL'}${r.batchNo ? ` · Batch ${r.batchNo}` : ''} · ${r.remarks || ''}`,
+        detail: `${r.project ? r.project.code : 'CENTRAL POOL'}${r.batchNo ? ` · Batch ${r.batchNo}` : ''} · Rate ${formatMoney(r.unitRate)} · Cost ${formatMoney(r.totalCost)}${r.remarks ? ` · ${r.remarks}` : ''}`,
         badge: r.isReversed ? 'REVERSED' : r.movementType,
         date: String(r.occurredAt).slice(0, 10),
       }));
-      setHistoryPayload({ kind: 'material', title: `${m.code} — ${m.name}`, rows });
+      const headerRate = histRedacted
+        ? 'REDACTED'
+        : sumData?.avgUnitRate !== null && sumData?.avgUnitRate !== undefined
+          ? `₹${Number(sumData.avgUnitRate).toLocaleString('en-IN')}/${m.unit}`
+          : matData?.standardRate !== null && matData?.standardRate !== undefined
+            ? `₹${Number(matData.standardRate).toLocaleString('en-IN')}/${m.unit}`
+            : 'REDACTED';
+      setHistoryPayload({ kind: 'material', title: `${m.code} — ${m.name} (Rate: ${headerRate})`, rows });
       setHistoryOpen(true);
     } catch {
       setError('Failed to load material history.');

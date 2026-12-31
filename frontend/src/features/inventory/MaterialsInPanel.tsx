@@ -716,16 +716,25 @@ export function MaterialsInPanel({
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 items-end text-xs">
                     <div>
                       <label htmlFor={`min-rate-${row.key}`} className="block text-[11px] font-semibold text-slate-600 mb-1">Rate (₹)</label>
-                      <input
-                        id={`min-rate-${row.key}`}
-                        type="number"
-                        step="0.01"
-                        value={row.unitRate}
-                        onChange={(e) =>
-                          setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, unitRate: e.target.value } : r)))
-                        }
-                        className="w-full min-h-[44px] px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs"
-                      />
+                      {canSeeValuation ? (
+                        <input
+                          id={`min-rate-${row.key}`}
+                          type="number"
+                          step="0.01"
+                          value={row.unitRate}
+                          onChange={(e) =>
+                            setLines((prev) => prev.map((r, i) => (i === idx ? { ...r, unitRate: e.target.value } : r)))
+                          }
+                          className="w-full min-h-[44px] px-2.5 py-2 rounded-lg border border-slate-300 bg-white text-xs"
+                        />
+                      ) : (
+                        <div
+                          id={`min-rate-${row.key}`}
+                          className="w-full min-h-[44px] px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-100 text-xs font-mono text-slate-600 flex items-center"
+                        >
+                          REDACTED
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label htmlFor={`min-gst-${row.key}`} className="block text-[11px] font-semibold text-slate-600 mb-1">GST %</label>
@@ -757,8 +766,14 @@ export function MaterialsInPanel({
                       />
                     </div>
                     <div className="col-span-2 min-h-[44px] h-[44px] bg-white border border-slate-200 rounded-lg px-3 flex justify-between items-center">
-                      <span className="text-slate-600 truncate">Taxable: ₹{taxable.toLocaleString('en-IN')} · GST: ₹{gstAmt.toLocaleString('en-IN')}</span>
-                      <span className="font-bold text-slate-900 ml-2 shrink-0">₹{rowTotal.toLocaleString('en-IN')}</span>
+                      {canSeeValuation ? (
+                        <>
+                          <span className="text-slate-600 truncate">Taxable: ₹{taxable.toLocaleString('en-IN')} · GST: ₹{gstAmt.toLocaleString('en-IN')}</span>
+                          <span className="font-bold text-slate-900 ml-2 shrink-0">₹{rowTotal.toLocaleString('en-IN')}</span>
+                        </>
+                      ) : (
+                        <span className="text-slate-600 font-mono">REDACTED</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -769,24 +784,30 @@ export function MaterialsInPanel({
 
         {/* Invoice Summary & Actions */}
         <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-slate-200">
-          <div className="text-xs space-y-1">
-            <div>
-              Taxable Value: <strong className="font-mono">₹{calcTotals.taxable.toLocaleString('en-IN')}</strong> ·{' '}
-              {taxMode === 'INTRA_STATE' ? (
-                <>
-                  CGST: <strong className="font-mono">₹{(calcTotals.gst / 2).toLocaleString('en-IN')}</strong> · SGST:{' '}
-                  <strong className="font-mono">₹{(calcTotals.gst / 2).toLocaleString('en-IN')}</strong>
-                </>
-              ) : (
-                <>
-                  IGST: <strong className="font-mono">₹{calcTotals.gst.toLocaleString('en-IN')}</strong>
-                </>
-              )}
+          {canSeeValuation ? (
+            <div className="text-xs space-y-1">
+              <div>
+                Taxable Value: <strong className="font-mono">₹{calcTotals.taxable.toLocaleString('en-IN')}</strong> ·{' '}
+                {taxMode === 'INTRA_STATE' ? (
+                  <>
+                    CGST: <strong className="font-mono">₹{(calcTotals.gst / 2).toLocaleString('en-IN')}</strong> · SGST:{' '}
+                    <strong className="font-mono">₹{(calcTotals.gst / 2).toLocaleString('en-IN')}</strong>
+                  </>
+                ) : (
+                  <>
+                    IGST: <strong className="font-mono">₹{calcTotals.gst.toLocaleString('en-IN')}</strong>
+                  </>
+                )}
+              </div>
+              <div className="text-sm font-bold text-slate-900">
+                Total Invoice Value: ₹{calcTotals.total.toLocaleString('en-IN')}
+              </div>
             </div>
-            <div className="text-sm font-bold text-slate-900">
-              Total Invoice Value: ₹{calcTotals.total.toLocaleString('en-IN')}
+          ) : (
+            <div className="text-sm font-mono font-bold text-slate-700">
+              Total Invoice Value: REDACTED
             </div>
-          </div>
+          )}
 
           <div className="flex flex-wrap gap-2">
             {!fixedProjectId && (

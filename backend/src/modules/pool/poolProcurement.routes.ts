@@ -9,6 +9,7 @@ import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { determineGrnQualityStatus, normalizeLedgerDelta } from '../inventory/inventoryLedger';
+import { canViewInventoryValuation, isStorekeeperFinancialRedacted } from '../inventory/inventoryPermissions';
 
 const router = Router();
 
@@ -170,7 +171,9 @@ router.get('/requisitions', authenticate, authorize(PERMISSIONS.POOL_READ), asyn
   res.json({ success: true, data: rows });
 });
 
-router.get('/purchase-orders', authenticate, authorize(PERMISSIONS.POOL_READ), async (_req, res) => {
+router.get('/purchase-orders', authenticate, authorize(PERMISSIONS.POOL_READ), async (req, res) => {
+  const canSeeValuation = await canViewInventoryValuation(req.auth!.role);
+  const financialRedacted = isStorekeeperFinancialRedacted(req.auth!.role, canSeeValuation);
   const pos = await prisma.purchaseOrder.findMany({
     where: { projectId: null },
     orderBy: { orderDate: 'desc' },
@@ -180,7 +183,22 @@ router.get('/purchase-orders', authenticate, authorize(PERMISSIONS.POOL_READ), a
       grns: { select: { id: true, grnNumber: true, receivedDate: true } },
     },
   });
-  res.json({ success: true, data: pos });
+  const payload = financialRedacted
+    ? pos.map((po) => ({
+        ...po,
+        taxableAmount: null,
+        gstAmount: null,
+        totalAmount: null,
+        items: po.items.map((item) => ({
+          ...item,
+          unitRate: null,
+          taxableAmount: null,
+          gstAmount: null,
+          totalAmount: null,
+        })),
+      }))
+    : pos;
+  res.json({ success: true, financialRedacted, data: payload });
 });
 
 router.post(

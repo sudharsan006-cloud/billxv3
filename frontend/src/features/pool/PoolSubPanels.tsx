@@ -42,7 +42,7 @@ export interface PoolMaintenanceRow {
   serviceDate: string;
   scheduledDate?: string | null;
   description: string;
-  cost: string | number;
+  cost: string | number | null;
   equipment: { assetCode: string; name: string };
   project?: { code: string; name: string } | null;
 }
@@ -272,7 +272,11 @@ export function PoolMaintenancePanel({
                     <StatusBadge label={m.status} tone={m.status === 'IN_PROGRESS' ? 'red' : m.status === 'SCHEDULED' ? 'amber' : 'emerald'} />
                   </td>
                   <td className="p-3 text-xs text-slate-700">{m.description}</td>
-                  <td className="p-3 text-right font-mono">₹{Number(m.cost).toLocaleString('en-IN')}</td>
+                  <td className="p-3 text-right font-mono">
+                    {m.cost === null || m.cost === undefined || Number.isNaN(Number(m.cost))
+                      ? 'REDACTED'
+                      : `₹${Number(m.cost).toLocaleString('en-IN')}`}
+                  </td>
                 </tr>
               ))}
               {maintenances.length === 0 && (

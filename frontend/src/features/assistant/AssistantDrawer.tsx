@@ -204,6 +204,12 @@ export function AssistantDrawer({ activeProjectId, activeProjectCode }: Props) {
               <span className="font-semibold text-slate-800">{user ? t(`roles.${user.role}`) : ''}</span>
             </div>
 
+            {aiStatus?.aiEnabled && (
+              <div className="px-4 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-medium text-amber-900">
+                {t('assistant.externalAiNotice')}
+              </div>
+            )}
+
             {/* Messages */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/60">
               {messages.length === 0 && (
