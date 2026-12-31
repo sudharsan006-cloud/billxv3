@@ -54,6 +54,22 @@ export default function App() {
             }
           />
           <Route
+            path="/masters/organizations"
+            element={
+              <Protected>
+                <MasterDataPage />
+              </Protected>
+            }
+          />
+          <Route
+            path="/masters/investors"
+            element={
+              <Protected>
+                <MasterDataPage />
+              </Protected>
+            }
+          />
+          <Route
             path="/projects/:projectId/boq"
             element={
               <Protected>

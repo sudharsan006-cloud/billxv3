@@ -103,6 +103,7 @@ If you already cloned earlier and pulled new commits (including migrations such 
 - `MED-BLD-02` (`BUILDINGS`) — 4 Baseline BOQ items, schedules, sample DSR + work entry
 - `Thuraiyur_001` (`BRIDGES`) — Empty BOQ project for testing fresh BOQ creation
 - Central Warehouse pool stock (`CEM-OPC53`), locations (`WH-CENTRAL`, `SITE-NH45`), 10 Company Lorries (`LOR-001`..`LOR-010`), and sample worker (`WRK-001`)
+- Global Master Data (`Units`, `Categories`, `GST Slabs`, `Warehouses`, `Materials`, `Vendors/Suppliers`, `Material-Vendor Mappings`), plus sample **Organization Address Detail** (`Vaigai Infra Developers Pvt Ltd`, `Kaveri Civil Subcontractors Pvt Ltd`) and **Investor Address Detail** (`Pandiyan Capital Holdings Pvt Ltd`, `Temasek Venture LLP`)
 - Ready-to-upload Excel test files are included under `sample_data/` and workflow walkthroughs under `docs/` (`docs/billx_v3_workflow_diagram.jpg`).
 
 ## Verification Commands

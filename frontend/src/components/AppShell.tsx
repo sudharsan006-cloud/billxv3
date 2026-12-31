@@ -193,6 +193,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       icon: Database,
       show:
         can('master:read') ||
+        can('organization:read') ||
+        can('investor:read') ||
         can('inventory:read') ||
         can('supplier:read') ||
         can('machinery:read') ||
@@ -286,7 +288,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Column */}
-      <div className="flex-1 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
+      <div className="flex-1 min-w-0 md:pl-64 flex flex-col min-h-screen pb-20 md:pb-0">
         {/* Top Bar */}
         <header className="sticky top-0 z-40 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">

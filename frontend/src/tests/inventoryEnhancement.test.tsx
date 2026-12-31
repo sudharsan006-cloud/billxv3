@@ -488,6 +488,8 @@ describe('BillX V3 Inventory Management Enhancement Frontend & A11y Tests', () =
     expect(screen.getByRole('button', { name: /5\. Machinery Master/i })).toBeInTheDocument();
 
     fireEvent.click(supBtn);
+    await waitFor(() => expect(screen.getByRole('button', { name: /\+ Add Supplier/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Supplier/i }));
     await waitFor(() => expect(screen.getByLabelText(/Supplier Type/i)).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText(/Supplier Type/i), { target: { value: 'MANPOWER_SUPPLIER' } });
     expect(screen.getByLabelText(/Manpower Category/i)).toBeInTheDocument();

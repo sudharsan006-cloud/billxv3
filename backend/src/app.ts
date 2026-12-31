@@ -26,6 +26,8 @@ import analyticsRoutes from './modules/analytics/analytics.routes';
 import reportRoutes from './modules/reports/reports.routes';
 import syncRoutes from './modules/sync/sync.routes';
 import assistantRoutes from './modules/assistant/assistant.routes';
+import organizationRoutes from './modules/organizations/organization.routes';
+import investorRoutes from './modules/investors/investor.routes';
 
 export function createApp() {
   const app = express();
@@ -91,6 +93,8 @@ export function createApp() {
   app.use('/api/reports', reportRoutes);
   app.use('/api/sync', syncRoutes);
   app.use('/api/assistant', assistantRoutes);
+  app.use('/api/v1/organizations', organizationRoutes);
+  app.use('/api/v1/investors', investorRoutes);
 
   app.use((req, res) => {
     res.status(404).json({

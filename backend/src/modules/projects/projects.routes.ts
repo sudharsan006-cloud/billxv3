@@ -68,10 +68,58 @@ const createProjectSchema = z.object({
   status: z.nativeEnum(ProjectStatus).default(ProjectStatus.PLANNED),
   description: optionalTrimmedString(2000),
   contractorOrgId: z.string().uuid().optional().nullable(),
+  customerOrgAddressId: z.string().uuid().optional().nullable(),
+  ownerOrgAddressId: z.string().uuid().optional().nullable(),
+  contractorOrgAddressId: z.string().uuid().optional().nullable(),
   billingConfig: billingConfigSchema.optional(),
 });
 
 const updateProjectSchema = createProjectSchema.partial();
+
+const createContractSchema = z.object({
+  contractType: z.nativeEnum(ContractType).default(ContractType.SUBCONTRACT),
+  partyAddressId: z.string().uuid().optional().nullable(),
+  contractNumber: optionalTrimmedString(100),
+  contractValue: z.coerce.number().min(0),
+  scopeDescription: optionalTrimmedString(1000),
+  startDate: optionalDateString,
+  endDate: optionalDateString,
+  parentContractId: z.string().uuid().optional().nullable(),
+});
+
+const PARTY_SELECT = {
+  id: true,
+  organizationName: true,
+  organizationType: true,
+  panNumber: true,
+  gstNumber: true,
+  stateCode: true,
+  addressLine1: true,
+  addressLine2: true,
+  city: true,
+  pincode: true,
+  contactPerson: true,
+  mobileNumber: true,
+  email: true,
+  isRetention: true,
+  retentionPct: true,
+  isTds: true,
+  tdsPct: true,
+  status: true,
+} as const;
+
+async function validatePartyIds(tenantOrganizationId: string, rawIds: Array<string | null | undefined>) {
+  const ids = Array.from(new Set(rawIds.filter((v): v is string => Boolean(v))));
+  if (ids.length === 0) return { valid: true as const, map: new Map<string, { id: string; organizationName: string }>() };
+  const found = await prisma.organizationAddressDetail.findMany({
+    where: { id: { in: ids }, tenantOrganizationId, status: 'ACTIVE' },
+    select: { id: true, organizationName: true },
+  });
+  if (found.length !== ids.length) {
+    return { valid: false as const, error: 'Selected organization record was not found or is inactive.' };
+  }
+  return { valid: true as const, map: new Map(found.map((p) => [p.id, p])) };
+}
 
 const addMemberSchema = z.object({
   userId: z.string().uuid(),
@@ -99,10 +147,13 @@ router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, r
     orderBy: { createdAt: 'desc' },
     include: {
       billingConfig: true,
+      customerOrgAddress: { select: PARTY_SELECT },
+      ownerOrgAddress: { select: PARTY_SELECT },
+      contractorOrgAddress: { select: PARTY_SELECT },
       contracts: {
         where: { contractType: ContractType.MAIN },
         take: 1,
-        select: { contractNumber: true },
+        select: { contractNumber: true, partyAddressId: true },
       },
       _count: {
         select: {
@@ -156,6 +207,12 @@ router.get('/', authenticate, authorize(PERMISSIONS.PROJECT_READ), async (req, r
       totalExpenses: isStorekeeper ? 0 : totalExpenses,
       budgetUsedPct: isStorekeeper ? 0 : budgetUsedPct,
       createdAt: p.createdAt,
+      customerOrgAddressId: isStorekeeper ? null : (p as { customerOrgAddressId?: string | null }).customerOrgAddressId ?? null,
+      ownerOrgAddressId: isStorekeeper ? null : (p as { ownerOrgAddressId?: string | null }).ownerOrgAddressId ?? null,
+      contractorOrgAddressId: (p as { contractorOrgAddressId?: string | null }).contractorOrgAddressId ?? null,
+      customerOrgAddress: isStorekeeper ? null : (p as { customerOrgAddress?: unknown }).customerOrgAddress ?? null,
+      ownerOrgAddress: isStorekeeper ? null : (p as { ownerOrgAddress?: unknown }).ownerOrgAddress ?? null,
+      contractorOrgAddress: (p as { contractorOrgAddress?: unknown }).contractorOrgAddress ?? null,
     };
   });
 
@@ -184,6 +241,19 @@ router.post(
       return;
     }
 
+    const partyValidation = await validatePartyIds(req.auth!.organizationId, [
+      body.customerOrgAddressId,
+      body.ownerOrgAddressId,
+      body.contractorOrgAddressId,
+    ]);
+    if (!partyValidation.valid) {
+      res.status(400).json({ success: false, error: partyValidation.error });
+      return;
+    }
+    const customerPartyName = body.customerOrgAddressId
+      ? partyValidation.map.get(body.customerOrgAddressId)?.organizationName
+      : undefined;
+
     const plannedBudget = Math.round((body.contractValue - body.plannedProfit) * 100) / 100;
     const effectiveContractNumber = body.contractNumber ?? body.workOrderNumber ?? null;
 
@@ -194,11 +264,14 @@ router.post(
           name: body.name,
           projectType: body.projectType,
           location: body.location ?? null,
-          clientName: body.clientName ?? null,
+          clientName: body.clientName ?? customerPartyName ?? null,
           contractNumber: effectiveContractNumber,
           projectLead: body.projectLead ?? null,
           contactMobile: body.contactMobile ?? null,
           contactEmail: body.contactEmail ?? null,
+          customerOrgAddressId: body.customerOrgAddressId ?? null,
+          ownerOrgAddressId: body.ownerOrgAddressId ?? null,
+          contractorOrgAddressId: body.contractorOrgAddressId ?? null,
           workOrderNumber: body.workOrderNumber ?? effectiveContractNumber,
           workOrderDate: body.workOrderDate ? new Date(body.workOrderDate) : null,
           contractValue: body.contractValue,
@@ -227,6 +300,7 @@ router.post(
         data: {
           projectId: created.id,
           organizationId: orgId,
+          partyAddressId: body.contractorOrgAddressId ?? null,
           contractType: ContractType.MAIN,
           contractNumber: effectiveContractNumber,
           contractValue: body.contractValue,
@@ -276,7 +350,10 @@ router.get(
       where: { id: req.params.projectId },
       include: {
         billingConfig: true,
-        contracts: { include: { organization: true } },
+        customerOrgAddress: { select: PARTY_SELECT },
+        ownerOrgAddress: { select: PARTY_SELECT },
+        contractorOrgAddress: { select: PARTY_SELECT },
+        contracts: { include: { organization: true, partyAddress: { select: PARTY_SELECT } } },
         members: {
           include: {
             user: { select: { id: true, name: true, email: true, role: true } },
@@ -329,6 +406,16 @@ router.put(
       }
     }
 
+    const partyValidation = await validatePartyIds(req.auth!.organizationId, [
+      body.customerOrgAddressId !== existing.customerOrgAddressId ? body.customerOrgAddressId : undefined,
+      body.ownerOrgAddressId !== existing.ownerOrgAddressId ? body.ownerOrgAddressId : undefined,
+      body.contractorOrgAddressId !== existing.contractorOrgAddressId ? body.contractorOrgAddressId : undefined,
+    ]);
+    if (!partyValidation.valid) {
+      res.status(400).json({ success: false, error: partyValidation.error });
+      return;
+    }
+
     const contractValue = body.contractValue ?? Number(existing.contractValue);
     const plannedProfit = body.plannedProfit ?? Number(existing.plannedProfit);
     if (plannedProfit > contractValue) {
@@ -357,6 +444,9 @@ router.put(
           projectLead: body.projectLead,
           contactMobile: body.contactMobile,
           contactEmail: body.contactEmail,
+          ...(body.customerOrgAddressId !== undefined ? { customerOrgAddressId: body.customerOrgAddressId } : {}),
+          ...(body.ownerOrgAddressId !== undefined ? { ownerOrgAddressId: body.ownerOrgAddressId } : {}),
+          ...(body.contractorOrgAddressId !== undefined ? { contractorOrgAddressId: body.contractorOrgAddressId } : {}),
           workOrderNumber: body.workOrderNumber !== undefined ? body.workOrderNumber : body.contractNumber,
           workOrderDate:
             body.workOrderDate !== undefined
@@ -389,6 +479,7 @@ router.put(
         where: { projectId: existing.id, contractType: ContractType.MAIN },
         data: {
           ...(body.contractNumber !== undefined ? { contractNumber: body.contractNumber } : {}),
+          ...(body.contractorOrgAddressId !== undefined ? { partyAddressId: body.contractorOrgAddressId } : {}),
           contractValue,
           ...(body.startDate !== undefined
             ? { startDate: body.startDate ? new Date(body.startDate) : null }
@@ -533,6 +624,73 @@ router.delete(
     });
 
     res.json({ success: true });
+  }
+);
+
+// GET /api/projects/:projectId/contracts
+router.get(
+  '/:projectId/contracts',
+  authenticate,
+  authorize(PERMISSIONS.PROJECT_READ),
+  requireProjectScope('projectId'),
+  async (req, res) => {
+    const contracts = await prisma.projectContract.findMany({
+      where: { projectId: req.params.projectId },
+      include: {
+        organization: { select: { id: true, name: true, orgType: true } },
+        partyAddress: { select: PARTY_SELECT },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    res.json({ success: true, data: contracts });
+  }
+);
+
+// POST /api/projects/:projectId/contracts
+router.post(
+  '/:projectId/contracts',
+  authenticate,
+  authorize(PERMISSIONS.PROJECT_UPDATE),
+  requireProjectScope('projectId'),
+  validate({ body: createContractSchema }),
+  async (req, res) => {
+    const body = req.body as z.infer<typeof createContractSchema>;
+    if (body.partyAddressId) {
+      const partyCheck = await validatePartyIds(req.auth!.organizationId, [body.partyAddressId]);
+      if (!partyCheck.valid) {
+        res.status(400).json({ success: false, error: partyCheck.error });
+        return;
+      }
+    }
+    const created = await prisma.projectContract.create({
+      data: {
+        projectId: req.params.projectId,
+        organizationId: req.auth!.organizationId,
+        partyAddressId: body.partyAddressId ?? null,
+        contractType: body.contractType,
+        contractNumber: body.contractNumber ?? null,
+        contractValue: body.contractValue,
+        scopeDescription: body.scopeDescription ?? null,
+        startDate: body.startDate ? new Date(body.startDate) : null,
+        endDate: body.endDate ? new Date(body.endDate) : null,
+        parentContractId: body.parentContractId ?? null,
+      },
+      include: {
+        organization: { select: { id: true, name: true, orgType: true } },
+        partyAddress: { select: PARTY_SELECT },
+      },
+    });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      action: 'PROJECT_CONTRACT_CREATED',
+      resourceType: 'ProjectContract',
+      resourceId: created.id,
+      projectId: req.params.projectId,
+      afterState: created,
+      req,
+    });
+    res.status(201).json({ success: true, data: created });
   }
 );
 
