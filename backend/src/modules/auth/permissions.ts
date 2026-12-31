@@ -7,6 +7,24 @@ export const PERMISSIONS = {
   ADMIN_ORGS_MANAGE: 'admin:orgs:manage',
   AUDIT_READ: 'audit:read',
 
+  // Organization Address Detail (Business Party Master)
+  ORGANIZATION_READ: 'organization:read',
+  ORGANIZATION_CREATE: 'organization:create',
+  ORGANIZATION_UPDATE: 'organization:update',
+  ORGANIZATION_DELETE: 'organization:delete',
+  ORGANIZATION_STATUS_MANAGE: 'organization:status:manage',
+  ORGANIZATION_ATTACHMENT_READ: 'organization:attachment:read',
+  ORGANIZATION_ATTACHMENT_WRITE: 'organization:attachment:write',
+
+  // Investor Address Detail (Master Data)
+  INVESTOR_READ: 'investor:read',
+  INVESTOR_CREATE: 'investor:create',
+  INVESTOR_UPDATE: 'investor:update',
+  INVESTOR_DELETE: 'investor:delete',
+  INVESTOR_STATUS_MANAGE: 'investor:status:manage',
+  INVESTOR_ATTACHMENT_READ: 'investor:attachment:read',
+  INVESTOR_ATTACHMENT_WRITE: 'investor:attachment:write',
+
   // Projects & Configuration
   PROJECT_CREATE: 'project:create',
   PROJECT_READ: 'project:read',
@@ -104,6 +122,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>>
     PERMISSIONS.FLEET_LOG,
     PERMISSIONS.MANPOWER_READ,
     PERMISSIONS.MANPOWER_LOG,
+    PERMISSIONS.ORGANIZATION_READ,
+    PERMISSIONS.ORGANIZATION_ATTACHMENT_READ,
     PERMISSIONS.OFFLINE_SYNC,
   ]),
 
@@ -152,6 +172,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>>
     PERMISSIONS.ANALYTICS_4M_READ,
     PERMISSIONS.ANALYTICS_EVM_READ,
     PERMISSIONS.REPORT_EXPORT,
+    PERMISSIONS.ORGANIZATION_READ,
+    PERMISSIONS.ORGANIZATION_ATTACHMENT_READ,
+    PERMISSIONS.INVESTOR_READ,
+    PERMISSIONS.INVESTOR_ATTACHMENT_READ,
     PERMISSIONS.OFFLINE_SYNC,
   ]),
 
@@ -175,6 +199,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>>
     PERMISSIONS.MANPOWER_LOG,
     PERMISSIONS.EXPENSE_READ,
     PERMISSIONS.ANALYTICS_4M_READ,
+    PERMISSIONS.ORGANIZATION_READ,
     PERMISSIONS.OFFLINE_SYNC,
   ]),
 
@@ -185,6 +210,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>>
     PERMISSIONS.RA_BILL_COMMENT,
     PERMISSIONS.ANALYTICS_EVM_READ,
     PERMISSIONS.REPORT_EXPORT,
+    PERMISSIONS.INVESTOR_READ,
+    PERMISSIONS.INVESTOR_ATTACHMENT_READ,
   ]),
 
   FINANCIER: new Set([
@@ -200,6 +227,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>>
     PERMISSIONS.EXPENSE_WRITE,
     PERMISSIONS.ANALYTICS_EVM_READ,
     PERMISSIONS.REPORT_EXPORT,
+    PERMISSIONS.ORGANIZATION_READ,
+    PERMISSIONS.ORGANIZATION_ATTACHMENT_READ,
+    PERMISSIONS.INVESTOR_READ,
+    PERMISSIONS.INVESTOR_ATTACHMENT_READ,
   ]),
 };
 

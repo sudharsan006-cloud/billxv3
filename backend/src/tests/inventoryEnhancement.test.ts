@@ -21,8 +21,8 @@ const { prismaMock } = vi.hoisted(() => {
     materialCategory: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     gstSlab: { findMany: vi.fn(), create: vi.fn() },
     warehouseLocation: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn() },
-    vendor: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn() },
-    material: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    vendor: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), delete: vi.fn() },
+    material: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     materialVendorMapping: { findMany: vi.fn(), upsert: vi.fn(), delete: vi.fn() },
     materialRateHistory: { create: vi.fn() },
     purchaseRequisition: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
@@ -35,7 +35,7 @@ const { prismaMock } = vi.hoisted(() => {
       update: vi.fn(),
       count: vi.fn(),
     },
-    equipment: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    equipment: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     equipmentAssignment: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     equipmentLog: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn() },
     equipmentMaintenance: { findMany: vi.fn(), create: vi.fn() },
@@ -493,5 +493,61 @@ describe('BillX V3 Inventory Management Enhancement Integration Tests', () => {
     expect(repRes.status).toBe(200);
     expect(repRes.body.title).toBe('Current Stock Summary');
     expect(repRes.body.data).toHaveLength(2);
+  });
+
+  it('supports standalone DELETE for unreferenced Materials/Suppliers/Machinery and blocks referenced deletion with 409', async () => {
+    mockUser('admin-1', UserRole.ADMIN);
+    const token = tokenFor('admin-1', UserRole.ADMIN);
+
+    prismaMock.material.findUnique.mockResolvedValueOnce({
+      id: MAT_CEM,
+      projectId: null,
+      code: 'CEM-OPC53',
+      name: 'OPC 53 Cement',
+      _count: { reqItems: 0, poItems: 1, grnItems: 0, stockLedger: 0, allocations: 0, expenses: 0 },
+    });
+    const blockedRes = await request(app)
+      .delete(`/api/inventory/masters/materials/${MAT_CEM}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(blockedRes.status).toBe(409);
+
+    prismaMock.material.findUnique.mockResolvedValueOnce({
+      id: 'mat-free',
+      projectId: null,
+      code: 'TMP-01',
+      name: 'Temp Item',
+      _count: { reqItems: 0, poItems: 0, grnItems: 0, stockLedger: 0, allocations: 0, expenses: 0 },
+    });
+    prismaMock.material.delete.mockResolvedValueOnce({ id: 'mat-free' });
+    const delMatRes = await request(app)
+      .delete('/api/inventory/masters/materials/mat-free')
+      .set('Authorization', `Bearer ${token}`);
+    expect(delMatRes.status).toBe(200);
+
+    prismaMock.vendor.findUnique.mockResolvedValueOnce({
+      id: VND_1,
+      projectId: null,
+      vendorCode: 'SUP-01',
+      name: 'Free Supplier',
+      _count: { purchaseOrders: 0, grns: 0, expenses: 0, suppliedEquipment: 0, workers: 0, manpowerLogs: 0, stockLedger: 0 },
+    });
+    prismaMock.vendor.delete.mockResolvedValueOnce({ id: VND_1 });
+    const delVenRes = await request(app)
+      .delete(`/api/inventory/masters/vendors/${VND_1}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(delVenRes.status).toBe(200);
+
+    prismaMock.equipment.findUnique.mockResolvedValueOnce({
+      id: EQ_1,
+      projectId: null,
+      assetCode: 'EXC-01',
+      name: 'Excavator',
+      _count: { assignments: 0, logs: 0, maintenances: 0 },
+    });
+    prismaMock.equipment.delete.mockResolvedValueOnce({ id: EQ_1 });
+    const delEqRes = await request(app)
+      .delete(`/api/inventory/masters/equipment/${EQ_1}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(delEqRes.status).toBe(200);
   });
 });

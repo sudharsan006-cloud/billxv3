@@ -19,6 +19,7 @@ const router = Router();
 
 const createRaBillSchema = z.object({
   contractId: z.string().uuid().optional(),
+  customerOrgAddressId: z.string().uuid().optional().nullable(),
   raNumber: z.coerce.number().int().positive().optional(),
   raCode: z.string().max(50).optional(),
   billPeriodFrom: z.string(),
@@ -182,6 +183,22 @@ router.get(
       orderBy: { raNumber: 'asc' },
       include: {
         contract: { include: { organization: { select: { name: true } } } },
+        customerOrgAddress: {
+          select: {
+            id: true,
+            organizationName: true,
+            gstNumber: true,
+            panNumber: true,
+            stateCode: true,
+            addressLine1: true,
+            city: true,
+            pincode: true,
+            isRetention: true,
+            retentionPct: true,
+            isTds: true,
+            tdsPct: true,
+          },
+        },
         _count: { select: { items: true, measurements: true } },
       },
     });
@@ -210,6 +227,36 @@ router.get(
             contactMobile: true,
             contactEmail: true,
             workOrderNumber: true,
+            customerOrgAddress: {
+              select: {
+                id: true,
+                organizationName: true,
+                gstNumber: true,
+                panNumber: true,
+                stateCode: true,
+                addressLine1: true,
+                addressLine2: true,
+                city: true,
+                pincode: true,
+                isRetention: true,
+                retentionPct: true,
+                isTds: true,
+                tdsPct: true,
+              },
+            },
+          },
+        },
+        customerOrgAddress: {
+          select: {
+            id: true,
+            organizationName: true,
+            gstNumber: true,
+            panNumber: true,
+            stateCode: true,
+            addressLine1: true,
+            addressLine2: true,
+            city: true,
+            pincode: true,
           },
         },
         contract: { include: { organization: true } },
@@ -351,12 +398,25 @@ router.post(
     const raNumber = body.raNumber ?? (lastBill?.raNumber ?? 0) + 1;
     const raCode = body.raCode ?? `RA-${String(raNumber).padStart(2, '0')}`;
 
+    const resolvedCustomerOrgId = body.customerOrgAddressId ?? (project as { customerOrgAddressId?: string | null }).customerOrgAddressId ?? null;
+    if (body.customerOrgAddressId) {
+      const validCustomer = await prisma.organizationAddressDetail.findFirst({
+        where: { id: body.customerOrgAddressId, tenantOrganizationId: req.auth!.organizationId, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (!validCustomer) {
+        res.status(400).json({ success: false, error: 'Selected customer organization is not active in tenant.' });
+        return;
+      }
+    }
+
     const created = await prisma.$transaction(async (tx) => {
       const bill = await tx.raBill.create({
         data: {
           projectId,
           contractId,
           boqVersionId: project.boqVersions[0]?.id ?? null,
+          ...(resolvedCustomerOrgId ? { customerOrgAddressId: resolvedCustomerOrgId } : {}),
           raNumber,
           raCode,
           billPeriodFrom: new Date(body.billPeriodFrom),

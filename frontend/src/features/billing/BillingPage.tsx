@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { OrganizationAddressRecord } from '../masters/organization/organization.types';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
 
 interface BoqBillItem {
@@ -159,6 +160,7 @@ export function BillingPage() {
         billPeriodTo: periodTo,
         escalationAmount: Number(escalation) || 0,
         extraItemsAmount: Number(extraItems) || 0,
+        customerOrgAddressId: projectCustomerOrg?.id || undefined,
         items,
       });
       setShowWizard(false);
@@ -214,6 +216,50 @@ export function BillingPage() {
     }
   };
 
+  const [projectCustomerOrg, setProjectCustomerOrg] = useState<OrganizationAddressRecord | null>(null);
+  const [applyingCustomerDefaults, setApplyingCustomerDefaults] = useState(false);
+
+  useEffect(() => {
+    if (!projectId) {
+      setProjectCustomerOrg(null);
+      return;
+    }
+    api
+      .get(`/projects/${projectId}`)
+      .then((res) => {
+        setProjectCustomerOrg(res.data?.data?.customerOrgAddress || null);
+      })
+      .catch(() => setProjectCustomerOrg(null));
+  }, [projectId]);
+
+  const applyCustomerBillingDefaults = async () => {
+    if (!projectId || !projectCustomerOrg) return;
+    setError('');
+    setSuccess('');
+    setApplyingCustomerDefaults(true);
+    try {
+      await api.put(`/projects/${projectId}/billing-config`, {
+        ...(projectCustomerOrg.isRetention && projectCustomerOrg.retentionPct !== null
+          ? { retentionPct: Number(projectCustomerOrg.retentionPct) }
+          : {}),
+        ...(projectCustomerOrg.isTds && projectCustomerOrg.tdsPct !== null
+          ? { tdsPct: Number(projectCustomerOrg.tdsPct) }
+          : {}),
+      });
+      setSuccess(
+        `Applied Customer suggested deductions from "${projectCustomerOrg.organizationName}" to Project Billing Config.`
+      );
+      await loadAll();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+          'Failed to apply customer billing defaults.'
+      );
+    } finally {
+      setApplyingCustomerDefaults(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -251,6 +297,47 @@ export function BillingPage() {
 
       {error && <FormAlert type="error" message={error} />}
       {success && <FormAlert type="success" message={success} />}
+
+      {projectCustomerOrg && (
+        <div className="bg-white rounded-xl border border-[#DCE3EB] p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="space-y-0.5 text-xs">
+            <div className="font-bold text-[#173451]">
+              Customer Billing Party: {projectCustomerOrg.organizationName}
+            </div>
+            <div className="text-[#64748B]">
+              PAN: <strong className="font-mono text-[#1E293B]">{projectCustomerOrg.panNumber}</strong>
+              {projectCustomerOrg.gstNumber ? (
+                <>
+                  {' '}
+                  • GSTIN: <strong className="font-mono text-[#1E293B]">{projectCustomerOrg.gstNumber}</strong>
+                </>
+              ) : null}{' '}
+              • {projectCustomerOrg.city}, {projectCustomerOrg.stateCode}
+            </div>
+            <div className="text-emerald-800 font-semibold">
+              Suggested Customer Defaults:{' '}
+              {projectCustomerOrg.isRetention && projectCustomerOrg.retentionPct !== null
+                ? `Retention ${Number(projectCustomerOrg.retentionPct).toFixed(2)}%`
+                : 'Retention N/A'}{' '}
+              •{' '}
+              {projectCustomerOrg.isTds && projectCustomerOrg.tdsPct !== null
+                ? `TDS ${Number(projectCustomerOrg.tdsPct).toFixed(2)}%`
+                : 'TDS N/A'}
+            </div>
+          </div>
+
+          {can('billing:config:manage') && (
+            <button
+              type="button"
+              disabled={applyingCustomerDefaults}
+              onClick={applyCustomerBillingDefaults}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg border border-[#F4A000] bg-amber-50 hover:bg-amber-100 text-[#173451] text-xs font-bold"
+            >
+              {applyingCustomerDefaults ? 'Applying...' : 'Apply Customer Suggested Defaults'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Guided RA Bill Creation Wizard */}
       {showWizard && (
@@ -393,6 +480,16 @@ export function BillingPage() {
                   {String(selectedBill.billPeriodFrom).slice(0, 10)} to{' '}
                   {String(selectedBill.billPeriodTo).slice(0, 10)}
                 </p>
+                {(selectedBill as unknown as {
+                  customerOrgAddress?: { organizationName: string; panNumber: string; gstNumber?: string | null } | null;
+                }).customerOrgAddress && (
+                  <p className="text-xs text-[#173451] font-semibold mt-1">
+                    Customer: {(selectedBill as unknown as { customerOrgAddress: { organizationName: string } }).customerOrgAddress.organizationName}
+                    {(selectedBill as unknown as { customerOrgAddress: { gstNumber?: string | null; panNumber: string } }).customerOrgAddress.gstNumber
+                      ? ` • GSTIN: ${(selectedBill as unknown as { customerOrgAddress: { gstNumber: string } }).customerOrgAddress.gstNumber}`
+                      : ` • PAN: ${(selectedBill as unknown as { customerOrgAddress: { panNumber: string } }).customerOrgAddress.panNumber}`}
+                  </p>
+                )}
                 {selectedBill.project &&
                   (selectedBill.project.contractNumber ||
                     selectedBill.project.projectLead ||

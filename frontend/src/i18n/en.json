@@ -221,7 +221,16 @@
   },
   "masters": {
     "title": "Global Master Data",
-    "subtitle": "Central company-level catalog for Units, Categories, GST, Warehouses, Materials, Material–Supplier Mappings, Suppliers & Machinery"
+    "subtitle": "Central company-level catalog for Units, Categories, GST, Warehouses, Materials, Material–Supplier Mappings, Suppliers, Machinery, Organization & Investor Address Detail",
+    "inventoryTab": "Inventory & Procurement Masters",
+    "orgAddressTab": "Organization Address Detail",
+    "investorAddressTab": "Investor Address Detail"
+  },
+  "organizations": {
+    "title": "Organization Address Detail",
+    "breadcrumb": "Masters › Organization Address Detail",
+    "subtitle": "Construction Billing & GST Party Register",
+    "addOrganization": "+ Add Organization"
   },
   "fleet": {
     "title": "Fleet, Machinery & Maintenance",
