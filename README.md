@@ -50,6 +50,7 @@ You can run BillX V3 completely locally using **Node.js 20+** and the built-in e
 ### Option B: Docker Compose / External PostgreSQL 16
 
 1. Start PostgreSQL via `docker compose up -d postgres` (or point `backend/.env` from `backend/.env.example` to your PostgreSQL server on port `5432`).
+   If running the full stack via `docker compose up`, you must export or provide a `.env` file with `JWT_SECRET` and `JWT_REFRESH_SECRET` (minimum 32 random characters each); `docker-compose.yml` rejects startup if either variable is unset.
 2. Run backend setup & start:
    ```bash
    cd backend

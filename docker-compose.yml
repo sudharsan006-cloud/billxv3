@@ -30,8 +30,8 @@ services:
       NODE_ENV: production
       PORT: 5000
       DATABASE_URL: postgresql://${POSTGRES_USER:-billx}:${POSTGRES_PASSWORD:-billx_dev_password}@postgres:5432/${POSTGRES_DB:-billx_v3}
-      JWT_SECRET: ${JWT_SECRET:-replace_in_production_min_32_chars_long_secret}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-replace_in_production_refresh_32_chars_secret}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}
       CORS_ORIGINS: http://localhost:5173,http://localhost:3000
     ports:
       - "5000:5000"

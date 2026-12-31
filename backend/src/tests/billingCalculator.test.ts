@@ -162,4 +162,33 @@ describe('Standardized RA Billing Calculator & Exporters', () => {
     const pdfBuf = await generateRaBillPdf(payload);
     expect(pdfBuf.subarray(0, 4).toString('utf8')).toBe('%PDF');
   });
+
+  it('preserves explicit amtUptoPrev when provided instead of repricing prior qty at current rate', () => {
+    const lineWithOverride = {
+      boqItemId: 'boq-rev',
+      plannedQuantity: 100,
+      qtyUptoPrev: 40,
+      amtUptoPrev: 18000, // previously billed 40 @ 450
+      qtyThisBill: 20,
+      unitRate: 600, // revised rate 600
+    };
+    const summary = calculateRaBillTotals([lineWithOverride], {
+      taxMode: TaxMode.INTRA_STATE,
+      sgstPct: 9,
+      cgstPct: 9,
+      igstPct: 18,
+      retentionPct: 5,
+      retentionBase: RetentionBase.GROSS,
+      tdsPct: 2,
+      labourCessPct: 1,
+    });
+
+    expect(summary.lines[0].amtUptoPrev).toBe(18000);
+    expect(summary.lines[0].amtThisBill).toBe(12000);
+    expect(summary.lines[0].amtUptoDate).toBe(30000);
+    expect(summary.lines[0].amtBalance).toBe(30000); // plannedAmt 60,000 - 30,000
+    expect(summary.basicUptoPrev).toBe(18000);
+    expect(summary.basicThisBill).toBe(12000);
+    expect(summary.basicUptoDate).toBe(30000);
+  });
 });

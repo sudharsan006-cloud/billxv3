@@ -390,9 +390,15 @@ router.get(
         where: {
           projectId,
           isReversed: false,
-          movementType: { in: [StockMovementType.SITE_ISSUE, StockMovementType.WASTE] },
+          movementType: {
+            in: [
+              StockMovementType.SITE_ISSUE,
+              StockMovementType.CONSUMPTION,
+              StockMovementType.WASTE,
+            ],
+          },
         },
-        select: { totalCost: true, occurredAt: true },
+        select: { totalCost: true, occurredAt: true, referenceType: true, referenceId: true },
       }),
       prisma.manpowerLog.findMany({
         where: { projectId },
@@ -400,7 +406,7 @@ router.get(
       }),
       prisma.equipmentLog.findMany({
         where: { projectId },
-        select: { rentalOrOpCost: true, fuelCost: true, logDate: true },
+        select: { id: true, rentalOrOpCost: true, fuelCost: true, logDate: true },
       }),
     ]);
 
@@ -429,7 +435,16 @@ router.get(
 
     // AC: sum of direct expenses + material issues/waste + manpower wages + machine op/fuel
     const expTotal = expenses.reduce((s, e) => s + Number(e.amount), 0);
-    const matTotal = materialIssues.reduce((s, m) => s + Math.abs(Number(m.totalCost)), 0);
+    const eqFuelCostById = new Map(equipmentLogs.map((el) => [el.id, Number(el.fuelCost)]));
+    const filteredMaterialIssues = materialIssues.filter(
+      (m) =>
+        !(
+          m.referenceType === 'EQUIPMENT_FUEL' &&
+          m.referenceId &&
+          (eqFuelCostById.get(m.referenceId) ?? 0) > 0
+        )
+    );
+    const matTotal = filteredMaterialIssues.reduce((s, m) => s + Math.abs(Number(m.totalCost)), 0);
     const mpTotal = manpowerLogs.reduce((s, m) => s + Number(m.wageCost), 0);
     const eqTotal = equipmentLogs.reduce((s, e) => s + Number(e.rentalOrOpCost) + Number(e.fuelCost), 0);
     const ac = expTotal + matTotal + mpTotal + eqTotal;
@@ -451,7 +466,7 @@ router.get(
       addMonth(new Date(b.billPeriodTo), 'cashIn', Number(b.paidAmount));
     }
     for (const e of expenses) addMonth(new Date(e.expenseDate), 'ac', Number(e.amount));
-    for (const m of materialIssues) addMonth(new Date(m.occurredAt), 'ac', Math.abs(Number(m.totalCost)));
+    for (const m of filteredMaterialIssues) addMonth(new Date(m.occurredAt), 'ac', Math.abs(Number(m.totalCost)));
     for (const ml of manpowerLogs) addMonth(new Date(ml.logDate), 'ac', Number(ml.wageCost));
     for (const el of equipmentLogs) addMonth(new Date(el.logDate), 'ac', Number(el.rentalOrOpCost) + Number(el.fuelCost));
 

@@ -11,7 +11,7 @@ const { prismaMock } = vi.hoisted(() => ({
     projectMember: { findUnique: vi.fn() },
     investment: { findFirst: vi.fn() },
     auditLog: { create: vi.fn() },
-    dailySiteReport: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    dailySiteReport: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     measurementEntry: { findUnique: vi.fn(), create: vi.fn() },
     materialStockLedger: { findUnique: vi.fn(), create: vi.fn() },
     manpowerLog: { findUnique: vi.fn(), create: vi.fn() },

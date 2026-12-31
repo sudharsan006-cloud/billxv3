@@ -32,6 +32,7 @@ const { prismaMock } = vi.hoisted(() => ({
     measurementEntry: { findUnique: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     raBillItem: { findMany: vi.fn() },
     raBill: { findFirst: vi.fn() },
+    $transaction: vi.fn((fn: (tx: unknown) => Promise<unknown>) => fn(prismaMock)),
   },
 }));
 

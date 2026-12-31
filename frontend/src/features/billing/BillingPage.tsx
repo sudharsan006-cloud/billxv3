@@ -12,17 +12,34 @@ import {
   IndianRupee,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { formatLoadError, getApiErrorMessage } from '../../api/errors';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
 
 interface BoqBillItem {
   id: string;
+  lineageId?: string;
   itemCode: string;
   description: string;
   unit: string;
   unitRate: number;
   qtyUptoPrev: number;
   qtyThisPeriod: number;
+}
+
+interface VerifiedMeasurementRow {
+  id: string;
+  boqItemId: string;
+  raBillId?: string | null;
+  rfiNumber?: string | null;
+  measurementDate: string;
+  quantity: string | number;
+  status: string;
+  description?: string | null;
+  locationFrom?: string | number | null;
+  locationTo?: string | number | null;
+  side?: string | null;
+  boqItem?: { id: string; itemCode: string; unit: string; lineageId?: string };
 }
 
 interface RaBillRow {
@@ -47,6 +64,7 @@ interface RaBillRow {
   netPayable: string;
   certifiedAmount: string;
   paidAmount: string;
+  submittedAt?: string | null;
   project?: {
     code: string;
     name: string;
@@ -83,6 +101,8 @@ export function BillingPage() {
   const [bills, setBills] = useState<RaBillRow[]>([]);
   const [selectedBill, setSelectedBill] = useState<RaBillRow | null>(null);
   const [boqItems, setBoqItems] = useState<BoqBillItem[]>([]);
+  const [verifiedMeasurements, setVerifiedMeasurements] = useState<VerifiedMeasurementRow[]>([]);
+  const [selectedMeasurementIds, setSelectedMeasurementIds] = useState<Record<string, string[]>>({});
   const [showWizard, setShowWizard] = useState(false);
   const [periodFrom, setPeriodFrom] = useState(new Date().toISOString().slice(0, 10));
   const [periodTo, setPeriodTo] = useState(new Date().toISOString().slice(0, 10));
@@ -96,20 +116,44 @@ export function BillingPage() {
 
   const loadAll = async () => {
     if (!projectId) return;
-    const [bRes, boqRes] = await Promise.all([
+    const [bRes, boqRes, measRes] = await Promise.all([
       api.get(`/billing/projects/${projectId}/ra-bills`),
       api.get(`/boq/projects/${projectId}/items`),
+      can('measurement:read')
+        ? api.get(`/measurements/projects/${projectId}?status=VERIFIED`)
+        : Promise.resolve({ data: { data: [] } }),
     ]);
     const list: RaBillRow[] = bRes.data?.data || [];
+    const boqList: BoqBillItem[] = boqRes.data?.data || [];
+    const measList: VerifiedMeasurementRow[] = (measRes.data?.data || []).filter(
+      (m: VerifiedMeasurementRow) => m.status === 'VERIFIED' && !m.raBillId
+    );
     setBills(list);
-    setBoqItems(boqRes.data?.data || []);
+    setBoqItems(boqList);
+    setVerifiedMeasurements(measList);
 
-    // Pre-populate unbilled verified measurements as suggested quantities
+    // Pre-populate & pre-select unbilled verified measurements per BOQ item (matched by lineageId or boqItemId)
     const defaults: Record<string, string> = {};
-    for (const item of boqRes.data?.data || []) {
-      if (item.qtyThisPeriod > 0) defaults[item.id] = String(item.qtyThisPeriod);
+    const defaultMeasIds: Record<string, string[]> = {};
+    for (const item of boqList) {
+      const matched = measList.filter((m) =>
+        m.boqItem?.lineageId && item.lineageId
+          ? m.boqItem.lineageId === item.lineageId
+          : m.boqItemId === item.id
+      );
+      if (matched.length > 0) {
+        const sum =
+          Math.round(matched.reduce((acc, m) => acc + (Number(m.quantity) || 0), 0) * 10000) / 10000;
+        if (sum > 0) {
+          defaults[item.id] = String(sum);
+          defaultMeasIds[item.id] = matched.map((m) => m.id);
+        }
+      } else if (item.qtyThisPeriod > 0) {
+        defaults[item.id] = String(item.qtyThisPeriod);
+      }
     }
     setQtyInputs(defaults);
+    setSelectedMeasurementIds(defaultMeasIds);
 
     if (list.length > 0 && !selectedBill) {
       openDetail(list[list.length - 1].id);
@@ -118,24 +162,34 @@ export function BillingPage() {
 
   const openDetail = async (raBillId: string) => {
     if (!projectId) return;
-    const res = await api.get(`/billing/projects/${projectId}/ra-bills/${raBillId}`);
-    setSelectedBill(res.data?.data || null);
+    try {
+      const res = await api.get(`/billing/projects/${projectId}/ra-bills/${raBillId}`);
+      setSelectedBill(res.data?.data || null);
+    } catch (err: unknown) {
+      setError(formatLoadError(err, t('billing.loadError')));
+    }
   };
 
   useEffect(() => {
-    loadAll().catch(() => {});
+    loadAll().catch((err: unknown) => {
+      setError(formatLoadError(err, t('billing.loadError')));
+    });
   }, [projectId]);
 
   const downloadBlob = async (url: string, filename: string) => {
-    const res = await api.get(url, { responseType: 'blob' });
-    const blobUrl = window.URL.createObjectURL(res.data);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(blobUrl);
+    try {
+      const res = await api.get(url, { responseType: 'blob' });
+      const blobUrl = window.URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to download RA bill export.'));
+    }
   };
 
   const handleCreateBill = async (e: React.FormEvent) => {
@@ -146,7 +200,14 @@ export function BillingPage() {
 
     const items = Object.entries(qtyInputs)
       .filter(([, q]) => Number(q) > 0)
-      .map(([boqItemId, q]) => ({ boqItemId, qtyThisBill: Number(q) }));
+      .map(([boqItemId, q]) => {
+        const measIds = selectedMeasurementIds[boqItemId] || [];
+        return {
+          boqItemId,
+          qtyThisBill: Number(q),
+          ...(measIds.length > 0 ? { measurementIds: measIds } : {}),
+        };
+      });
 
     if (items.length === 0) {
       setError('Enter non-zero quantity for at least one BOQ item.');
@@ -166,12 +227,36 @@ export function BillingPage() {
       await loadAll();
       if (res.data?.data?.id) await openDetail(res.data.data.id);
     } catch (err: unknown) {
-      setError(
-        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-          'Failed to create RA Bill'
-      );
+      setError(getApiErrorMessage(err, 'Failed to create RA Bill'));
     }
   };
+
+  const isPmApproved = (() => {
+    if (!selectedBill) return false;
+    const submittedMs = selectedBill.submittedAt
+      ? new Date(selectedBill.submittedAt).getTime()
+      : null;
+    return Boolean(
+      selectedBill.approvals?.some(
+        (ap) =>
+          ap.action === 'PM_APPROVE' &&
+          (submittedMs === null || new Date(ap.createdAt).getTime() >= submittedMs)
+      )
+    );
+  })();
+
+  const remainingPayable = selectedBill
+    ? Math.max(
+        0,
+        Math.round(
+          ((Number(selectedBill.certifiedAmount) > 0
+            ? Number(selectedBill.certifiedAmount)
+            : Number(selectedBill.netPayable)) -
+            Number(selectedBill.paidAmount)) *
+            100
+        ) / 100
+      )
+    : 0;
 
   const triggerStageAction = async (
     action: 'submit' | 'approve' | 'reject' | 'comment' | 'payment'
@@ -197,7 +282,7 @@ export function BillingPage() {
         });
       } else if (action === 'payment') {
         await api.post(`/billing/projects/${projectId}/ra-bills/${selectedBill.id}/payment`, {
-          paymentAmount: Number(paymentAmt) || Number(selectedBill.netPayable),
+          paymentAmount: Number(paymentAmt) || remainingPayable,
           comment: commentText || undefined,
         });
       }
@@ -207,10 +292,7 @@ export function BillingPage() {
       await loadAll();
       await openDetail(selectedBill.id);
     } catch (err: unknown) {
-      setError(
-        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-          'Action failed'
-      );
+      setError(getApiErrorMessage(err, 'Action failed'));
     }
   };
 
@@ -309,24 +391,83 @@ export function BillingPage() {
                 </tr>
               </thead>
               <tbody>
-                {boqItems.map((b) => (
-                  <tr key={b.id} className="border-b border-slate-100">
-                    <td className="p-2.5 font-mono text-xs font-bold">{b.itemCode}</td>
-                    <td className="p-2.5 text-xs">{b.description}</td>
-                    <td className="p-2.5 text-right font-mono text-xs">{b.qtyUptoPrev}</td>
-                    <td className="p-2.5 text-right font-mono text-xs text-emerald-800">{b.qtyThisPeriod}</td>
-                    <td className="p-2.5 text-right">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={qtyInputs[b.id] || ''}
-                        onChange={(e) => setQtyInputs({ ...qtyInputs, [b.id]: e.target.value })}
-                        className="w-28 px-2 py-1 rounded border border-slate-300 text-right font-mono text-sm"
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {boqItems.map((b) => {
+                  const rowMeasurements = verifiedMeasurements.filter((m) =>
+                    m.boqItem?.lineageId && b.lineageId
+                      ? m.boqItem.lineageId === b.lineageId
+                      : m.boqItemId === b.id
+                  );
+                  const checkedIds = selectedMeasurementIds[b.id] || [];
+                  const toggleMeasurement = (meas: VerifiedMeasurementRow) => {
+                    const nextIds = checkedIds.includes(meas.id)
+                      ? checkedIds.filter((id) => id !== meas.id)
+                      : [...checkedIds, meas.id];
+                    const nextSum =
+                      Math.round(
+                        rowMeasurements
+                          .filter((m) => nextIds.includes(m.id))
+                          .reduce((acc, m) => acc + (Number(m.quantity) || 0), 0) * 10000
+                      ) / 10000;
+                    setSelectedMeasurementIds((prev) => ({ ...prev, [b.id]: nextIds }));
+                    setQtyInputs((prev) => ({ ...prev, [b.id]: nextSum > 0 ? String(nextSum) : '' }));
+                  };
+                  return (
+                    <tr key={b.id} className="border-b border-slate-100 align-top">
+                      <td className="p-2.5 font-mono text-xs font-bold">{b.itemCode}</td>
+                      <td className="p-2.5 text-xs">
+                        <div>{b.description}</div>
+                        {rowMeasurements.length > 0 && (
+                          <div className="mt-1.5 space-y-1">
+                            {rowMeasurements.map((m) => (
+                              <label
+                                key={m.id}
+                                className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checkedIds.includes(m.id)}
+                                  onChange={() => toggleMeasurement(m)}
+                                  className="rounded border-slate-300"
+                                />
+                                <span>
+                                  {m.rfiNumber || String(m.measurementDate).slice(0, 10)} ·{' '}
+                                  {Number(m.quantity)} {m.boqItem?.unit || b.unit}
+                                  {m.side ? ` (${m.side})` : ''}
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-right font-mono text-xs">{b.qtyUptoPrev}</td>
+                      <td className="p-2.5 text-right font-mono text-xs text-emerald-800">{b.qtyThisPeriod}</td>
+                      <td className="p-2.5 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={qtyInputs[b.id] || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setQtyInputs({ ...qtyInputs, [b.id]: val });
+                            if (checkedIds.length > 0) {
+                              const checkedSum =
+                                Math.round(
+                                  rowMeasurements
+                                    .filter((m) => checkedIds.includes(m.id))
+                                    .reduce((acc, m) => acc + (Number(m.quantity) || 0), 0) * 10000
+                                ) / 10000;
+                              if (Math.abs((Number(val) || 0) - checkedSum) > 0.0001) {
+                                setSelectedMeasurementIds((prev) => ({ ...prev, [b.id]: [] }));
+                              }
+                            }
+                          }}
+                          className="w-28 px-2 py-1 rounded border border-slate-300 text-right font-mono text-sm"
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -478,29 +619,50 @@ export function BillingPage() {
               />
 
               <div className="flex flex-wrap gap-2">
-                {(selectedBill.stage === 'BILLABLE' || selectedBill.stage === 'REJECTED') &&
-                  can('rabill:submit') && (
-                    <button
-                      type="button"
-                      onClick={() => triggerStageAction('submit')}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold"
-                    >
-                      <Send className="w-4 h-4" />
-                      <span>{t('billing.submit')}</span>
-                    </button>
-                  )}
+                {selectedBill.stage === 'BILLABLE' && can('rabill:submit') && (
+                  <button
+                    type="button"
+                    onClick={() => triggerStageAction('submit')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{t('billing.submit')}</span>
+                  </button>
+                )}
 
-                {selectedBill.stage === 'SUBMITTED' &&
-                  (can('rabill:pm:approve') || can('rabill:finance:approve')) && (
-                    <>
+                {selectedBill.stage === 'SUBMITTED' && (
+                  <>
+                    {!isPmApproved ? (
+                      can('rabill:pm:approve') ? (
+                        <button
+                          type="button"
+                          onClick={() => triggerStageAction('approve')}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>{t('billing.pmApprove')}</span>
+                        </button>
+                      ) : can('rabill:finance:approve') ? (
+                        <span className="inline-flex items-center px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold">
+                          {t('billing.awaitingPmApproval')}
+                        </span>
+                      ) : null
+                    ) : can('rabill:finance:approve') ? (
                       <button
                         type="button"
                         onClick={() => triggerStageAction('approve')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>{t('billing.approve')}</span>
+                        <span>{t('billing.financeApprove')}</span>
                       </button>
+                    ) : can('rabill:pm:approve') ? (
+                      <span className="inline-flex items-center px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold">
+                        {t('billing.pmApprovedAwaitingFinance')}
+                      </span>
+                    ) : null}
+
+                    {(can('rabill:pm:approve') || can('rabill:finance:approve')) && (
                       <button
                         type="button"
                         onClick={() => triggerStageAction('reject')}
@@ -509,8 +671,9 @@ export function BillingPage() {
                         <XCircle className="w-4 h-4" />
                         <span>{t('billing.reject')}</span>
                       </button>
-                    </>
-                  )}
+                    )}
+                  </>
+                )}
 
                 {can('rabill:comment') && (
                   <button
@@ -528,6 +691,7 @@ export function BillingPage() {
                     <div className="flex items-center gap-2">
                       <input
                         type="number"
+                        aria-label="Payment amount (INR)"
                         placeholder="Paid INR"
                         value={paymentAmt}
                         onChange={(e) => setPaymentAmt(e.target.value)}

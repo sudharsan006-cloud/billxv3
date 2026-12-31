@@ -19,7 +19,7 @@ const evidenceInputSchema = z.object({
   annotation: z.string().max(500).optional().nullable(),
 });
 
-const createMeasurementSchema = z.object({
+export const createMeasurementSchema = z.object({
   boqItemId: z.string().uuid(),
   reportId: z.string().uuid().optional().nullable(),
   serialNo: z.coerce.number().int().positive().optional().nullable(),
@@ -39,13 +39,48 @@ const createMeasurementSchema = z.object({
   evidenceAttachments: z.array(evidenceInputSchema).max(20).optional().default([]),
 });
 
+export function computeMeasurementQuantity(body: {
+  nos?: number | null;
+  length?: number | null;
+  breadth?: number | null;
+  depth?: number | null;
+  quantity?: number | null;
+}): number {
+  const hasDims =
+    body.nos != null ||
+    body.length != null ||
+    body.breadth != null ||
+    body.depth != null;
+
+  return body.quantity !== undefined && body.quantity !== null
+    ? body.quantity
+    : hasDims
+      ? Math.round(
+          (body.nos ?? 1) *
+            (body.length ?? 1) *
+            (body.breadth ?? 1) *
+            (body.depth ?? 1) *
+            10000
+        ) / 10000
+      : 0;
+}
+
 const attachEvidenceSchema = z.object({
   attachmentId: z.string().uuid(),
   annotation: z.string().max(500).optional().nullable(),
 });
 
 const measurementInclude = {
-  boqItem: { select: { id: true, itemCode: true, description: true, unit: true, plannedQuantity: true } },
+  boqItem: {
+    select: {
+      id: true,
+      lineageId: true,
+      itemCode: true,
+      description: true,
+      unit: true,
+      plannedQuantity: true,
+    },
+  },
   raBill: { select: { id: true, raCode: true, raNumber: true } },
   report: { select: { id: true, reportDate: true, weather: true, status: true } },
   photoEvidence: {
@@ -155,24 +190,7 @@ router.post(
     }
 
     // Auto-calculate quantity from dimensions if dimensions provided and explicit qty omitted
-    const hasDims =
-      body.nos !== undefined ||
-      body.length !== undefined ||
-      body.breadth !== undefined ||
-      body.depth !== undefined;
-
-    const computedQty =
-      body.quantity !== undefined
-        ? body.quantity
-        : hasDims
-          ? Math.round(
-              (body.nos ?? 1) *
-                (body.length ?? 1) *
-                (body.breadth ?? 1) *
-                (body.depth ?? 1) *
-                10000
-            ) / 10000
-          : 0;
+    const computedQty = computeMeasurementQuantity(body);
 
     if (computedQty <= 0) {
       res.status(400).json({ success: false, error: 'Computed or provided quantity must be > 0' });

@@ -9,6 +9,7 @@ import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import { determineGrnQualityStatus, normalizeLedgerDelta } from '../inventory/inventoryLedger';
+import { canViewInventoryValuation, isStorekeeperFinancialRedacted } from '../inventory/inventoryPermissions';
 
 const router = Router();
 
@@ -170,7 +171,9 @@ router.get('/requisitions', authenticate, authorize(PERMISSIONS.POOL_READ), asyn
   res.json({ success: true, data: rows });
 });
 
-router.get('/purchase-orders', authenticate, authorize(PERMISSIONS.POOL_READ), async (_req, res) => {
+router.get('/purchase-orders', authenticate, authorize(PERMISSIONS.POOL_READ), async (req, res) => {
+  const canSeeValuation = await canViewInventoryValuation(req.auth!.role);
+  const financialRedacted = isStorekeeperFinancialRedacted(req.auth!.role, canSeeValuation);
   const pos = await prisma.purchaseOrder.findMany({
     where: { projectId: null },
     orderBy: { orderDate: 'desc' },
@@ -180,7 +183,22 @@ router.get('/purchase-orders', authenticate, authorize(PERMISSIONS.POOL_READ), a
       grns: { select: { id: true, grnNumber: true, receivedDate: true } },
     },
   });
-  res.json({ success: true, data: pos });
+  const payload = financialRedacted
+    ? pos.map((po) => ({
+        ...po,
+        taxableAmount: null,
+        gstAmount: null,
+        totalAmount: null,
+        items: po.items.map((item) => ({
+          ...item,
+          unitRate: null,
+          taxableAmount: null,
+          gstAmount: null,
+          totalAmount: null,
+        })),
+      }))
+    : pos;
+  res.json({ success: true, financialRedacted, data: payload });
 });
 
 router.post(
@@ -268,26 +286,50 @@ router.post(
       if (body.poId) {
         const po = await tx.purchaseOrder.findFirst({
           where: { id: body.poId, projectId: null },
-          include: { items: true, grns: { include: { items: true } } },
+          include: {
+            items: true,
+            grns: { where: { status: { not: 'REVERSED' } }, include: { items: true } },
+          },
         });
         if (!po) throw new HttpError(404, 'Company Purchase Order not found.');
+        if (
+          po.status === PurchaseOrderStatus.CANCELLED ||
+          po.status === PurchaseOrderStatus.COMPLETED
+        ) {
+          throw new HttpError(400, `PO ${po.poNumber} is already ${po.status}.`);
+        }
+        if (po.vendorId !== body.vendorId) {
+          throw new HttpError(400, 'PO vendor does not match selected GRN vendor.');
+        }
+
+        const requestedByMat = new Map<string, number>();
         for (const item of body.items) {
           const poLine = po.items.find((pi) => pi.materialId === item.materialId);
           if (!poLine) {
             throw new HttpError(400, 'GRN contains material not listed on the referenced PO.');
           }
+          requestedByMat.set(
+            item.materialId,
+            (requestedByMat.get(item.materialId) || 0) + item.acceptedQty
+          );
+        }
+
+        for (const [matId, batchAccepted] of requestedByMat.entries()) {
+          const orderedQty = po.items
+            .filter((pi) => pi.materialId === matId)
+            .reduce((sum, pi) => sum + Number(pi.orderedQty), 0);
           const alreadyAccepted = po.grns.reduce(
             (sum, g) =>
               sum +
               g.items
-                .filter((gi) => gi.materialId === item.materialId)
+                .filter((gi) => gi.materialId === matId)
                 .reduce((s2, gi) => s2 + Number(gi.acceptedQty), 0),
             0
           );
-          if (alreadyAccepted + item.acceptedQty > Number(poLine.orderedQty) + 0.001) {
+          if (alreadyAccepted + batchAccepted > orderedQty + 0.001) {
             throw new HttpError(
               400,
-              `Accepted quantity (${alreadyAccepted + item.acceptedQty}) exceeds PO ordered quantity (${poLine.orderedQty}).`
+              `Accepted quantity (${alreadyAccepted + batchAccepted}) exceeds PO ordered quantity (${orderedQty}).`
             );
           }
         }
@@ -366,7 +408,10 @@ router.post(
       if (body.poId) {
         const po = await tx.purchaseOrder.findFirst({
           where: { id: body.poId, projectId: null },
-          include: { items: true, grns: { include: { items: true } } },
+          include: {
+            items: true,
+            grns: { where: { status: { not: 'REVERSED' } }, include: { items: true } },
+          },
         });
         if (po) {
           const acceptedMap = new Map<string, number>();
