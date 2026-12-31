@@ -247,4 +247,37 @@ describe('Step 3: RA Billing Screen Two-Step Approvals & Visibility', () => {
       expect(screen.getByText(/Database unavailable for RA bills/i)).toBeInTheDocument();
     });
   });
+
+  it('does not send certifiedAmount of 0 when Finance approves without entering an amount', async () => {
+    localStorage.setItem('billx_v3_user', JSON.stringify(finUser));
+    mockedApi.post.mockResolvedValueOnce({ data: { success: true } });
+    setupBillMock(
+      makeBill({
+        stage: 'SUBMITTED',
+        submittedAt: '2026-12-15T10:00:00Z',
+        approvals: [
+          {
+            id: 'ap-pm',
+            action: 'PM_APPROVE',
+            actorRole: 'PROJECT_MANAGER',
+            comment: 'PM checked',
+            createdAt: '2026-12-15T11:00:00Z',
+          },
+        ],
+      })
+    );
+    renderBilling();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Finance Approve$/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Finance Approve$/i }));
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/billing/projects/proj-1/ra-bills/bill-1/approve',
+        expect.not.objectContaining({ certifiedAmount: 0 })
+      );
+    });
+  });
 });

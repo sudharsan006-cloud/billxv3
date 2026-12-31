@@ -7,6 +7,7 @@ import i18n from '../i18n';
 import { AuthProvider } from '../context/AuthContext';
 import { CompanyPoolPage } from '../features/pool/CompanyPoolPage';
 import { InventoryPage } from '../features/inventory/InventoryPage';
+import { MaterialsInPanel } from '../features/inventory/MaterialsInPanel';
 import { FleetPage } from '../features/fleet/FleetPage';
 import { AssistantDrawer } from '../features/assistant/AssistantDrawer';
 import { api } from '../api/client';
@@ -345,5 +346,257 @@ describe('Security & Privacy UI Rules (REDACTED Displays + External AI Disclosur
     await waitFor(() =>
       expect(screen.getByText(/வெளிப்புற AI சேவைக்கு அனுப்பப்படும்/i)).toBeInTheDocument()
     );
+  });
+
+  it('Follow-up 1: Storekeeper can enter an invoice rate in MaterialsInPanel and send it when posting a receipt', async () => {
+    mockedApi.post.mockResolvedValueOnce({ data: { success: true } });
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/projects') {
+        return Promise.resolve({
+          data: { success: true, data: [{ id: 'p1', code: 'P-01', name: 'Highway' }] },
+        });
+      }
+      if (url === '/inventory/masters/warehouses') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [{ id: 'wh-1', code: 'WH-MAIN', name: 'Main Warehouse', locationType: 'CENTRAL', projectId: null }],
+          },
+        });
+      }
+      if (url === '/inventory/masters/vendors') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [{ id: 'ven-1', vendorCode: 'VND-001', name: 'ABC Cement Suppliers', gstNumber: null, state: 'Tamil Nadu', phone: null }],
+          },
+        });
+      }
+      if (url === '/inventory/masters/materials') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [
+              {
+                id: 'mat-1',
+                code: 'CEM-OPC53',
+                name: 'OPC 53 Cement',
+                category: 'Cement',
+                unit: 'BAG',
+                defaultGstRate: 18,
+                suggestedRate: 400,
+                standardRate: 400,
+                reorderLevel: 50,
+                isActive: true,
+                suppliedBySelectedVendor: true,
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: { success: true, data: [] } });
+    });
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/pool']}>
+            <MaterialsInPanel />
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+
+    const vendorInput = screen.getByRole('combobox', { name: /Supplier/i });
+    fireEvent.focus(vendorInput);
+    await waitFor(() => expect(screen.getAllByText('ABC Cement Suppliers').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByText('ABC Cement Suppliers')[0]);
+
+    const matInput = screen.getByRole('combobox', { name: /Row 1 Material/i });
+    fireEvent.focus(matInput);
+    await waitFor(() => expect(screen.getAllByText('OPC 53 Cement').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getAllByText('OPC 53 Cement')[0]);
+
+    const deliv = screen.getByLabelText(/Delivered \*/i);
+    fireEvent.change(deliv, { target: { value: '10' } });
+
+    const rateInput = screen.getByLabelText(/Rate \(₹\)/i) as HTMLInputElement;
+    expect(rateInput.tagName).toBe('INPUT');
+    fireEvent.change(rateInput, { target: { value: '425' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Post Materials IN & Update Stock/i }));
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/pool/materials-in',
+        expect.objectContaining({
+          items: expect.arrayContaining([
+            expect.objectContaining({
+              materialId: 'mat-1',
+              deliveredQty: 10,
+              unitRate: 425,
+            }),
+          ]),
+        })
+      );
+    });
+  });
+
+  it('Follow-up 3: shows — (never REDACTED) for empty values in unredacted pool and project material history', async () => {
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/projects') {
+        return Promise.resolve({
+          data: { success: true, data: [{ id: 'p1', code: 'P-01', name: 'Highway' }] },
+        });
+      }
+      if (url === '/pool/materials') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [
+              {
+                id: 'pm-1',
+                code: 'CEM-01',
+                name: 'Cement',
+                nameTa: null,
+                category: 'Cement',
+                unit: 'BAG',
+                standardRate: null,
+                reorderLevel: 10,
+                companyPurchasedQty: 50,
+                totalAllocatedOutQty: 0,
+                returnedToCompanyQty: 0,
+                companyRemainingQty: 50,
+                avgUnitRate: null,
+                stockValue: null,
+                lowStock: false,
+              },
+            ],
+          },
+        });
+      }
+      if (url === '/pool/materials/pm-1/history') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            financialRedacted: false,
+            data: {
+              material: {
+                id: 'pm-1',
+                code: 'CEM-01',
+                name: 'Cement',
+                nameTa: null,
+                category: 'Cement',
+                unit: 'BAG',
+                standardRate: null,
+                reorderLevel: 10,
+              },
+              summary: { avgUnitRate: null },
+              allocations: [],
+              ledger: [
+                {
+                  id: 'pl-1',
+                  movementType: 'OPENING',
+                  quantityDelta: '50',
+                  unitRate: null,
+                  totalCost: null,
+                  remarks: 'Opening',
+                  occurredAt: '2026-06-01T00:00:00Z',
+                  material: { code: 'CEM-01', name: 'Cement', unit: 'BAG' },
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (url === '/inventory/projects/p1/materials') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            financialRedacted: false,
+            data: [
+              {
+                id: 'mat-p1',
+                code: 'AGG-01',
+                name: 'Aggregate',
+                nameTa: null,
+                category: 'Aggregates',
+                unit: 'CUM',
+                standardRate: null,
+                reorderLevel: 10,
+                currentStock: 25,
+                avgUnitRate: null,
+                issuedQty: 5,
+                wastePct: 0,
+                lowStock: false,
+              },
+            ],
+          },
+        });
+      }
+      if (url === '/inventory/projects/p1/materials/mat-p1/history') {
+        return Promise.resolve({
+          data: {
+            success: true,
+            financialRedacted: false,
+            data: {
+              material: { id: 'mat-p1', code: 'AGG-01', name: 'Aggregate', unit: 'CUM', isCompanyPool: false },
+              summary: { avgUnitRate: null, totalIssuedCost: null, totalWastedCost: null },
+              ledger: [
+                {
+                  id: 'l-p1',
+                  movementType: 'SITE_ISSUE',
+                  quantityDelta: '-5',
+                  unitRate: null,
+                  totalCost: null,
+                  remarks: 'Road base',
+                  occurredAt: '2026-06-02T00:00:00Z',
+                },
+              ],
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: { success: true, data: [] } });
+    });
+
+    const poolView = render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/pool']}>
+            <CompanyPoolPage />
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('CEM-01')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /^History$/i }));
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(dialog.textContent).toContain('—');
+      expect(dialog.textContent).not.toContain('REDACTED');
+    });
+    poolView.unmount();
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/projects/p1/inventory']}>
+            <Routes>
+              <Route path="/projects/:projectId/inventory" element={<InventoryPage />} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </I18nextProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('AGG-01')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /^History$/i }));
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(dialog.textContent).toContain('—');
+      expect(dialog.textContent).not.toContain('REDACTED');
+    });
   });
 });

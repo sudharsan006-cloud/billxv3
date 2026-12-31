@@ -637,13 +637,16 @@ export function CompanyPoolPage() {
     setError('');
     try {
       const res = await api.get(`/pool/materials/${m.id}/history`);
-      const histRedacted = financialRedacted || Boolean(res.data?.financialRedacted);
+      const histRedacted = Boolean(res.data?.financialRedacted);
       const matData = res.data?.data?.material;
       const sumData = res.data?.data?.summary;
-      const formatMoney = (v: unknown) =>
-        histRedacted || v === null || v === undefined || Number.isNaN(Number(v))
-          ? 'REDACTED'
-          : `₹${Number(v).toLocaleString('en-IN')}`;
+      const hasValue = (v: unknown) =>
+        v !== null && v !== undefined && v !== '' && !Number.isNaN(Number(v));
+      const formatMoney = (v: unknown) => {
+        if (histRedacted) return 'REDACTED';
+        if (!hasValue(v)) return '—';
+        return `₹${Number(v).toLocaleString('en-IN')}`;
+      };
       const rows = (res.data?.data?.ledger || []).map((r: PoolLedgerRow) => ({
         id: r.id,
         label: `${r.movementType} (${Number(r.quantityDelta) > 0 ? `+${r.quantityDelta}` : r.quantityDelta} ${m.unit})`,
@@ -653,11 +656,11 @@ export function CompanyPoolPage() {
       }));
       const headerRate = histRedacted
         ? 'REDACTED'
-        : sumData?.avgUnitRate !== null && sumData?.avgUnitRate !== undefined
+        : hasValue(sumData?.avgUnitRate)
           ? `₹${Number(sumData.avgUnitRate).toLocaleString('en-IN')}/${m.unit}`
-          : matData?.standardRate !== null && matData?.standardRate !== undefined
+          : hasValue(matData?.standardRate)
             ? `₹${Number(matData.standardRate).toLocaleString('en-IN')}/${m.unit}`
-            : 'REDACTED';
+            : '—';
       setHistoryPayload({ kind: 'material', title: `${m.code} — ${m.name} (Rate: ${headerRate})`, rows });
       setHistoryOpen(true);
     } catch {

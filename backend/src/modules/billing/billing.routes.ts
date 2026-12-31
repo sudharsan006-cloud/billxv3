@@ -45,7 +45,7 @@ const commentSchema = z.object({
 });
 
 const approveSchema = z.object({
-  certifiedAmount: z.coerce.number().min(0).optional(),
+  certifiedAmount: z.coerce.number().positive().optional(),
   comment: z.string().max(1000).optional(),
 });
 
@@ -558,6 +558,10 @@ router.post(
       req.auth!.role === UserRole.ADMIN
         ? await checkRolePermission(req.auth!.role, PERMISSIONS.RA_BILL_PM_APPROVE)
         : true;
+    const canFinanceApprove = await checkRolePermission(
+      req.auth!.role,
+      PERMISSIONS.RA_BILL_FINANCE_APPROVE
+    );
 
     const existing = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
@@ -634,6 +638,13 @@ router.post(
           tx,
         });
         return next;
+      }
+
+      if (!canFinanceApprove) {
+        throw new HttpError(
+          403,
+          `Forbidden: missing permission '${PERMISSIONS.RA_BILL_FINANCE_APPROVE}'`
+        );
       }
 
       if (!isPmApproved) {

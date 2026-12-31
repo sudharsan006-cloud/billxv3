@@ -16,6 +16,7 @@ import {
   UserRole,
 } from '@prisma/client';
 import { env } from '../config/env';
+import { PERMISSIONS } from '../modules/auth/permissions';
 
 function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -416,6 +417,97 @@ describe('RA Billing Stage Rules & Bill Creation Integrity', () => {
     expect(step2.status).toBe(200);
     expect(step2.body.data.stage).toBe('APPROVED');
     expect(step2.body.data.approvedAt).not.toBeNull();
+  });
+
+  it('Follow-up 2: refuses certifiedAmount of 0 (400) and requires rabill:finance:approve on Finance step (403)', async () => {
+    const createRes = await request(app)
+      .post(`/api/billing/projects/${projectId}/ra-bills`)
+      .set('Authorization', `Bearer ${adminTok}`)
+      .send({
+        billPeriodFrom: '2026-06-01',
+        billPeriodTo: '2026-06-15',
+        items: [{ boqItemId: boqV1ItemAId, qtyThisBill: 2 }],
+      });
+    expect(createRes.status).toBe(201);
+    const billId = createRes.body.data.id;
+    const netPayable = Number(createRes.body.data.netPayable);
+
+    await request(app)
+      .post(`/api/billing/projects/${projectId}/ra-bills/${billId}/submit`)
+      .set('Authorization', `Bearer ${pmTok}`)
+      .expect(200);
+
+    await request(app)
+      .post(`/api/billing/projects/${projectId}/ra-bills/${billId}/approve`)
+      .set('Authorization', `Bearer ${pmTok}`)
+      .expect(200);
+
+    // certifiedAmount of 0 must be refused with 400
+    const zeroCertRes = await request(app)
+      .post(`/api/billing/projects/${projectId}/ra-bills/${billId}/approve`)
+      .set('Authorization', `Bearer ${finTok}`)
+      .send({ certifiedAmount: 0 });
+    expect(zeroCertRes.status).toBe(400);
+
+    // Finance step requires rabill:finance:approve -> 403 when revoked for FINANCIER or ADMIN
+    try {
+      await testPrisma.rolePermission.upsert({
+        where: {
+          role_permission: {
+            role: UserRole.FINANCIER,
+            permission: PERMISSIONS.RA_BILL_FINANCE_APPROVE,
+          },
+        },
+        update: { allowed: false },
+        create: {
+          role: UserRole.FINANCIER,
+          permission: PERMISSIONS.RA_BILL_FINANCE_APPROVE,
+          allowed: false,
+        },
+      });
+      await testPrisma.rolePermission.upsert({
+        where: {
+          role_permission: {
+            role: UserRole.ADMIN,
+            permission: PERMISSIONS.RA_BILL_FINANCE_APPROVE,
+          },
+        },
+        update: { allowed: false },
+        create: {
+          role: UserRole.ADMIN,
+          permission: PERMISSIONS.RA_BILL_FINANCE_APPROVE,
+          allowed: false,
+        },
+      });
+
+      const finDenied = await request(app)
+        .post(`/api/billing/projects/${projectId}/ra-bills/${billId}/approve`)
+        .set('Authorization', `Bearer ${finTok}`)
+        .send({ comment: 'Revoked finance' });
+      expect(finDenied.status).toBe(403);
+
+      const adminDenied = await request(app)
+        .post(`/api/billing/projects/${projectId}/ra-bills/${billId}/approve`)
+        .set('Authorization', `Bearer ${adminTok}`)
+        .send({ comment: 'Revoked admin finance' });
+      expect(adminDenied.status).toBe(403);
+    } finally {
+      await testPrisma.rolePermission.deleteMany({
+        where: {
+          role: { in: [UserRole.FINANCIER, UserRole.ADMIN] },
+          permission: PERMISSIONS.RA_BILL_FINANCE_APPROVE,
+        },
+      });
+    }
+
+    // With permission restored and certifiedAmount omitted, defaults to netPayable and approves
+    const okRes = await request(app)
+      .post(`/api/billing/projects/${projectId}/ra-bills/${billId}/approve`)
+      .set('Authorization', `Bearer ${finTok}`)
+      .send({ comment: 'Approved with default netPayable' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.data.stage).toBe('APPROVED');
+    expect(Number(okRes.body.data.certifiedAmount)).toBe(netPayable);
   });
 
   it('Step 2: ignores request unitRate, rejects duplicate lineage & invalid measurements, and preserves prior billed amounts across BOQ rate revisions', async () => {

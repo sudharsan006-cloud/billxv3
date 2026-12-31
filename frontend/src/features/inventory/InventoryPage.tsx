@@ -2062,11 +2062,14 @@ export function InventoryPage() {
         onClose={() => setHistoryOpen(false)}
       >
         {historyData && (() => {
-          const histRedacted = financialRedacted || Boolean(historyData.financialRedacted);
-          const formatCurrency = (val: string | number | null | undefined) =>
-            histRedacted || val === null || val === undefined || Number.isNaN(Number(val))
-              ? 'REDACTED'
-              : `₹${Number(val).toLocaleString('en-IN')}`;
+          const histRedacted = Boolean(historyData.financialRedacted);
+          const formatCurrency = (val: string | number | null | undefined) => {
+            if (histRedacted) return 'REDACTED';
+            if (val === null || val === undefined || val === '' || Number.isNaN(Number(val))) {
+              return '—';
+            }
+            return `₹${Number(val).toLocaleString('en-IN')}`;
+          };
           return (
             <div className="space-y-2 text-xs">
               {(histRedacted ||
