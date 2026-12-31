@@ -12,6 +12,7 @@ import {
   IndianRupee,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { formatLoadError, getApiErrorMessage } from '../../api/errors';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
 
@@ -47,6 +48,7 @@ interface RaBillRow {
   netPayable: string;
   certifiedAmount: string;
   paidAmount: string;
+  submittedAt?: string | null;
   project?: {
     code: string;
     name: string;
@@ -118,24 +120,34 @@ export function BillingPage() {
 
   const openDetail = async (raBillId: string) => {
     if (!projectId) return;
-    const res = await api.get(`/billing/projects/${projectId}/ra-bills/${raBillId}`);
-    setSelectedBill(res.data?.data || null);
+    try {
+      const res = await api.get(`/billing/projects/${projectId}/ra-bills/${raBillId}`);
+      setSelectedBill(res.data?.data || null);
+    } catch (err: unknown) {
+      setError(formatLoadError(err, t('billing.loadError')));
+    }
   };
 
   useEffect(() => {
-    loadAll().catch(() => {});
+    loadAll().catch((err: unknown) => {
+      setError(formatLoadError(err, t('billing.loadError')));
+    });
   }, [projectId]);
 
   const downloadBlob = async (url: string, filename: string) => {
-    const res = await api.get(url, { responseType: 'blob' });
-    const blobUrl = window.URL.createObjectURL(res.data);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(blobUrl);
+    try {
+      const res = await api.get(url, { responseType: 'blob' });
+      const blobUrl = window.URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err: unknown) {
+      setError(getApiErrorMessage(err, 'Failed to download RA bill export.'));
+    }
   };
 
   const handleCreateBill = async (e: React.FormEvent) => {
@@ -166,12 +178,36 @@ export function BillingPage() {
       await loadAll();
       if (res.data?.data?.id) await openDetail(res.data.data.id);
     } catch (err: unknown) {
-      setError(
-        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-          'Failed to create RA Bill'
-      );
+      setError(getApiErrorMessage(err, 'Failed to create RA Bill'));
     }
   };
+
+  const isPmApproved = (() => {
+    if (!selectedBill) return false;
+    const submittedMs = selectedBill.submittedAt
+      ? new Date(selectedBill.submittedAt).getTime()
+      : null;
+    return Boolean(
+      selectedBill.approvals?.some(
+        (ap) =>
+          ap.action === 'PM_APPROVE' &&
+          (submittedMs === null || new Date(ap.createdAt).getTime() >= submittedMs)
+      )
+    );
+  })();
+
+  const remainingPayable = selectedBill
+    ? Math.max(
+        0,
+        Math.round(
+          ((Number(selectedBill.certifiedAmount) > 0
+            ? Number(selectedBill.certifiedAmount)
+            : Number(selectedBill.netPayable)) -
+            Number(selectedBill.paidAmount)) *
+            100
+        ) / 100
+      )
+    : 0;
 
   const triggerStageAction = async (
     action: 'submit' | 'approve' | 'reject' | 'comment' | 'payment'
@@ -197,7 +233,7 @@ export function BillingPage() {
         });
       } else if (action === 'payment') {
         await api.post(`/billing/projects/${projectId}/ra-bills/${selectedBill.id}/payment`, {
-          paymentAmount: Number(paymentAmt) || Number(selectedBill.netPayable),
+          paymentAmount: Number(paymentAmt) || remainingPayable,
           comment: commentText || undefined,
         });
       }
@@ -207,10 +243,7 @@ export function BillingPage() {
       await loadAll();
       await openDetail(selectedBill.id);
     } catch (err: unknown) {
-      setError(
-        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
-          'Action failed'
-      );
+      setError(getApiErrorMessage(err, 'Action failed'));
     }
   };
 
@@ -478,29 +511,50 @@ export function BillingPage() {
               />
 
               <div className="flex flex-wrap gap-2">
-                {(selectedBill.stage === 'BILLABLE' || selectedBill.stage === 'REJECTED') &&
-                  can('rabill:submit') && (
-                    <button
-                      type="button"
-                      onClick={() => triggerStageAction('submit')}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold"
-                    >
-                      <Send className="w-4 h-4" />
-                      <span>{t('billing.submit')}</span>
-                    </button>
-                  )}
+                {selectedBill.stage === 'BILLABLE' && can('rabill:submit') && (
+                  <button
+                    type="button"
+                    onClick={() => triggerStageAction('submit')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-bold"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{t('billing.submit')}</span>
+                  </button>
+                )}
 
-                {selectedBill.stage === 'SUBMITTED' &&
-                  (can('rabill:pm:approve') || can('rabill:finance:approve')) && (
-                    <>
+                {selectedBill.stage === 'SUBMITTED' && (
+                  <>
+                    {!isPmApproved ? (
+                      can('rabill:pm:approve') ? (
+                        <button
+                          type="button"
+                          onClick={() => triggerStageAction('approve')}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>{t('billing.pmApprove')}</span>
+                        </button>
+                      ) : can('rabill:finance:approve') ? (
+                        <span className="inline-flex items-center px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold">
+                          {t('billing.awaitingPmApproval')}
+                        </span>
+                      ) : null
+                    ) : can('rabill:finance:approve') ? (
                       <button
                         type="button"
                         onClick={() => triggerStageAction('approve')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>{t('billing.approve')}</span>
+                        <span>{t('billing.financeApprove')}</span>
                       </button>
+                    ) : can('rabill:pm:approve') ? (
+                      <span className="inline-flex items-center px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs font-semibold">
+                        {t('billing.pmApprovedAwaitingFinance')}
+                      </span>
+                    ) : null}
+
+                    {(can('rabill:pm:approve') || can('rabill:finance:approve')) && (
                       <button
                         type="button"
                         onClick={() => triggerStageAction('reject')}
@@ -509,8 +563,9 @@ export function BillingPage() {
                         <XCircle className="w-4 h-4" />
                         <span>{t('billing.reject')}</span>
                       </button>
-                    </>
-                  )}
+                    )}
+                  </>
+                )}
 
                 {can('rabill:comment') && (
                   <button
@@ -528,6 +583,7 @@ export function BillingPage() {
                     <div className="flex items-center gap-2">
                       <input
                         type="number"
+                        aria-label="Payment amount (INR)"
                         placeholder="Paid INR"
                         value={paymentAmt}
                         onChange={(e) => setPaymentAmt(e.target.value)}

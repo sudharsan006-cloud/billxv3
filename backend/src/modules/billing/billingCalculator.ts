@@ -6,6 +6,7 @@ export interface BillingLineInput {
   qtyUptoPrev: number;
   qtyThisBill: number;
   unitRate: number;
+  amtUptoPrev?: number;
   isNonBoq?: boolean;
 }
 
@@ -65,9 +66,11 @@ export function calculateRaBillTotals(
   const lines: ComputedBillLine[] = lineInputs.map((item) => {
     const qtyUptoDate = r4(item.qtyUptoPrev + item.qtyThisBill);
     const qtyBalance = r4(item.plannedQuantity - qtyUptoDate);
-    const amtUptoPrev = r2(item.qtyUptoPrev * item.unitRate);
+    const amtUptoPrev =
+      item.amtUptoPrev !== undefined ? r2(item.amtUptoPrev) : r2(item.qtyUptoPrev * item.unitRate);
     const amtThisBill = r2(item.qtyThisBill * item.unitRate);
-    const amtUptoDate = r2(qtyUptoDate * item.unitRate);
+    const amtUptoDate =
+      item.amtUptoPrev !== undefined ? r2(amtUptoPrev + amtThisBill) : r2(qtyUptoDate * item.unitRate);
     const plannedAmt = r2(item.plannedQuantity * item.unitRate);
     const amtBalance = r2(plannedAmt - amtUptoDate);
 

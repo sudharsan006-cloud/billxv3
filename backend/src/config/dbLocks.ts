@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 
-export type LockableTable = 'Material' | 'Equipment' | 'Worker' | 'SparePart' | 'Project';
+export type LockableTable = 'Material' | 'Equipment' | 'Worker' | 'SparePart' | 'Project' | 'RaBill';
 
 export class HttpError extends Error {
   public readonly status: number;

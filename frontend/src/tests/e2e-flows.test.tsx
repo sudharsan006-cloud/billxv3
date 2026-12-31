@@ -242,10 +242,10 @@ describe('End-to-End Field & Billing Workflows (Site Engineer -> PM)', () => {
 
     await waitFor(() => {
       expect(screen.getByText('RA-01')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /Approve & Certify/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /PM Approve/i })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Approve & Certify/i }));
+    fireEvent.click(screen.getByRole('button', { name: /PM Approve/i }));
 
     await waitFor(() => {
       expect(mockedApi.post).toHaveBeenCalledWith(
