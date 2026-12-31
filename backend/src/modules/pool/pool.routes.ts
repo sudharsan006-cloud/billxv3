@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { PurchaseOrderStatus, RequisitionStatus, StockMovementType, UserRole } from '@prisma/client';
+import { Prisma, PurchaseOrderStatus, RequisitionStatus, StockMovementType, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { HttpError, lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
@@ -1621,12 +1621,16 @@ router.post(
         },
       });
 
-      if (found.referenceType === 'GRN' && found.referenceId && tx.goodsReceiptNote) {
+      if (
+        (found.referenceType === 'GRN' || found.referenceType === 'COMPANY_GRN') &&
+        found.referenceId &&
+        tx.goodsReceiptNote
+      ) {
         const grn = await tx.goodsReceiptNote.findUnique({ where: { id: found.referenceId } });
         if (grn) {
           const activeFromSameGrn = await tx.materialStockLedger.count({
             where: {
-              referenceType: 'GRN',
+              referenceType: { in: ['GRN', 'COMPANY_GRN'] },
               referenceId: grn.id,
               isReversed: false,
               id: { not: found.id },
@@ -1713,24 +1717,35 @@ router.get(
     const canViewVal = await canViewInventoryValuation(req.auth!.role);
     const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
 
+    const andConditions: Prisma.MaterialStockLedgerWhereInput[] = [];
+    if (projectId) {
+      andConditions.push({
+        OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }],
+      });
+    }
+    if (warehouseId) {
+      andConditions.push({
+        OR: [{ warehouseId }, { destinationWarehouseId: warehouseId }],
+      });
+    }
+    if (q) {
+      andConditions.push({
+        OR: [
+          { remarks: { contains: q, mode: 'insensitive' } },
+          { voucherNumber: { contains: q, mode: 'insensitive' } },
+          { material: { name: { contains: q, mode: 'insensitive' } } },
+          { material: { code: { contains: q, mode: 'insensitive' } } },
+        ],
+      });
+    }
+
     const rows = await prisma.materialStockLedger.findMany({
       where: {
-        ...(projectId ? { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] } : {}),
+        ...(andConditions.length > 0 ? { AND: andConditions } : {}),
         ...(materialId ? { materialId } : {}),
-        ...(warehouseId ? { OR: [{ warehouseId }, { destinationWarehouseId: warehouseId }] } : {}),
         ...(movementType ? { movementType: movementType as StockMovementType } : {}),
         ...(dateFrom || dateTo
           ? { occurredAt: { ...(dateFrom ? { gte: dateFrom } : {}), ...(dateTo ? { lte: dateTo } : {}) } }
-          : {}),
-        ...(q
-          ? {
-              OR: [
-                { remarks: { contains: q, mode: 'insensitive' } },
-                { voucherNumber: { contains: q, mode: 'insensitive' } },
-                { material: { name: { contains: q, mode: 'insensitive' } } },
-                { material: { code: { contains: q, mode: 'insensitive' } } },
-              ],
-            }
           : {}),
       },
       orderBy: { occurredAt: 'desc' },

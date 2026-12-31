@@ -662,4 +662,58 @@ describe('Offline Sync Integrity Rules (DSR, Measurement, Equipment Fuel)', () =
     expect(Number(fuelLedger?.totalCost)).toBe(2375);
     expect(fuelLedger?.remarks).toContain('EX-SY-01');
   });
+
+  it('FIRST: syncing the same offline equipment log (same clientSyncId) twice leaves only one log, one fuel ledger row, and one meter increase', async () => {
+    const eqBefore = await testPrisma.equipment.findUnique({ where: { id: equipmentId } });
+    const startMeter = Number(eqBefore!.currentMeterHours);
+
+    const payload = {
+      equipmentId,
+      boqItemId: boqItemAId,
+      logDate: '2026-06-11',
+      productiveHours: 4,
+      idleHours: 1,
+      downtimeHours: 0,
+      fuelMaterialId,
+      fuelLitres: 10,
+      fuelCost: 0,
+    };
+
+    const firstRes = await request(app)
+      .post(`/api/sync/projects/${projectId}/batch`)
+      .set('Authorization', `Bearer ${engTok}`)
+      .send({
+        mutations: [{ clientSyncId: 'eq-dup-once', entityType: 'EQUIPMENT_LOG', payload }],
+      });
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.body.errors).toHaveLength(0);
+    expect(firstRes.body.applied).toHaveLength(1);
+    const createdLogId = firstRes.body.applied[0].id;
+
+    const secondRes = await request(app)
+      .post(`/api/sync/projects/${projectId}/batch`)
+      .set('Authorization', `Bearer ${engTok}`)
+      .send({
+        mutations: [{ clientSyncId: 'eq-dup-once', entityType: 'EQUIPMENT_LOG', payload }],
+      });
+    expect(secondRes.status).toBe(200);
+    expect(secondRes.body.errors).toHaveLength(0);
+    expect(secondRes.body.applied).toHaveLength(0);
+    expect(secondRes.body.deduplicated).toEqual([
+      { clientSyncId: 'eq-dup-once', id: createdLogId },
+    ]);
+
+    const logsCount = await testPrisma.equipmentLog.count({
+      where: { clientSyncId: 'eq-dup-once' },
+    });
+    expect(logsCount).toBe(1);
+
+    const fuelRowsCount = await testPrisma.materialStockLedger.count({
+      where: { referenceType: 'EQUIPMENT_FUEL', referenceId: createdLogId },
+    });
+    expect(fuelRowsCount).toBe(1);
+
+    const eqAfter = await testPrisma.equipment.findUnique({ where: { id: equipmentId } });
+    expect(Number(eqAfter!.currentMeterHours)).toBe(startMeter + 5);
+  });
 });

@@ -268,26 +268,50 @@ router.post(
       if (body.poId) {
         const po = await tx.purchaseOrder.findFirst({
           where: { id: body.poId, projectId: null },
-          include: { items: true, grns: { include: { items: true } } },
+          include: {
+            items: true,
+            grns: { where: { status: { not: 'REVERSED' } }, include: { items: true } },
+          },
         });
         if (!po) throw new HttpError(404, 'Company Purchase Order not found.');
+        if (
+          po.status === PurchaseOrderStatus.CANCELLED ||
+          po.status === PurchaseOrderStatus.COMPLETED
+        ) {
+          throw new HttpError(400, `PO ${po.poNumber} is already ${po.status}.`);
+        }
+        if (po.vendorId !== body.vendorId) {
+          throw new HttpError(400, 'PO vendor does not match selected GRN vendor.');
+        }
+
+        const requestedByMat = new Map<string, number>();
         for (const item of body.items) {
           const poLine = po.items.find((pi) => pi.materialId === item.materialId);
           if (!poLine) {
             throw new HttpError(400, 'GRN contains material not listed on the referenced PO.');
           }
+          requestedByMat.set(
+            item.materialId,
+            (requestedByMat.get(item.materialId) || 0) + item.acceptedQty
+          );
+        }
+
+        for (const [matId, batchAccepted] of requestedByMat.entries()) {
+          const orderedQty = po.items
+            .filter((pi) => pi.materialId === matId)
+            .reduce((sum, pi) => sum + Number(pi.orderedQty), 0);
           const alreadyAccepted = po.grns.reduce(
             (sum, g) =>
               sum +
               g.items
-                .filter((gi) => gi.materialId === item.materialId)
+                .filter((gi) => gi.materialId === matId)
                 .reduce((s2, gi) => s2 + Number(gi.acceptedQty), 0),
             0
           );
-          if (alreadyAccepted + item.acceptedQty > Number(poLine.orderedQty) + 0.001) {
+          if (alreadyAccepted + batchAccepted > orderedQty + 0.001) {
             throw new HttpError(
               400,
-              `Accepted quantity (${alreadyAccepted + item.acceptedQty}) exceeds PO ordered quantity (${poLine.orderedQty}).`
+              `Accepted quantity (${alreadyAccepted + batchAccepted}) exceeds PO ordered quantity (${orderedQty}).`
             );
           }
         }
@@ -366,7 +390,10 @@ router.post(
       if (body.poId) {
         const po = await tx.purchaseOrder.findFirst({
           where: { id: body.poId, projectId: null },
-          include: { items: true, grns: { include: { items: true } } },
+          include: {
+            items: true,
+            grns: { where: { status: { not: 'REVERSED' } }, include: { items: true } },
+          },
         });
         if (po) {
           const acceptedMap = new Map<string, number>();
