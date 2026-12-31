@@ -461,10 +461,21 @@ router.post(
       });
 
       if (allMeasurementIds.length > 0) {
-        await tx.measurementEntry.updateMany({
-          where: { id: { in: allMeasurementIds }, projectId },
+        const linked = await tx.measurementEntry.updateMany({
+          where: {
+            id: { in: allMeasurementIds },
+            projectId,
+            status: MeasurementStatus.VERIFIED,
+            raBillId: null,
+          },
           data: { raBillId: bill.id, status: MeasurementStatus.BILLED },
         });
+        if (linked.count !== allMeasurementIds.length) {
+          throw new HttpError(
+            409,
+            'One or more measurements changed status while creating the RA Bill.'
+          );
+        }
       }
 
       await recordAuditLog({

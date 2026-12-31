@@ -26,9 +26,11 @@ import {
 } from '../measurements/measurements.routes';
 import { PREDEFINED_SITE_PHRASES } from '../site-reports/siteReports.routes';
 import {
+  computeCompanyPoolSummary,
   computeProjectPoolMaterialSummary,
   computeStockSummary,
   normalizeLedgerDelta,
+  resolveAllocatedUnitRate,
 } from '../inventory/inventoryLedger';
 
 function parseDsrWorkEntries(raw: unknown) {
@@ -586,10 +588,17 @@ router.post(
               movementType === StockMovementType.RETURN &&
               condStr?.toUpperCase() !== 'DAMAGED' &&
               condStr?.toUpperCase() !== 'REJECTED';
+            const defaultRate =
+              isPool && movementType === StockMovementType.SITE_RECEIPT
+                ? resolveAllocatedUnitRate(matWithLedger.stockLedger, projectId) ||
+                  computeCompanyPoolSummary(matWithLedger.stockLedger).avgUnitRate ||
+                  sum.avgUnitRate ||
+                  Number(matWithLedger.standardRate || 0)
+                : sum.avgUnitRate || Number(matWithLedger.standardRate || 0);
             const resolvedRate =
               p.unitRate !== undefined && Number(p.unitRate) > 0
                 ? Number(p.unitRate)
-                : sum.avgUnitRate || Number(matWithLedger.standardRate || 0);
+                : defaultRate;
 
             return tx.materialStockLedger.create({
               data: {

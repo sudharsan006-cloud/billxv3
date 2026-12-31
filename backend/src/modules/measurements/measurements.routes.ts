@@ -71,7 +71,16 @@ const attachEvidenceSchema = z.object({
 });
 
 const measurementInclude = {
-  boqItem: { select: { id: true, itemCode: true, description: true, unit: true, plannedQuantity: true } },
+  boqItem: {
+    select: {
+      id: true,
+      lineageId: true,
+      itemCode: true,
+      description: true,
+      unit: true,
+      plannedQuantity: true,
+    },
+  },
   raBill: { select: { id: true, raCode: true, raNumber: true } },
   report: { select: { id: true, reportDate: true, weather: true, status: true } },
   photoEvidence: {

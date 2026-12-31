@@ -280,4 +280,80 @@ describe('Step 3: RA Billing Screen Two-Step Approvals & Visibility', () => {
       );
     });
   });
+
+  it('links selected verified measurementIds when creating an RA Bill from the wizard', async () => {
+    localStorage.setItem(
+      'billx_v3_user',
+      JSON.stringify({
+        ...pmUser,
+        permissions: [...pmUser.permissions, 'measurement:read'],
+      })
+    );
+    mockedApi.post.mockResolvedValueOnce({ data: { success: true, data: { id: 'bill-new' } } });
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url.includes('/boq/projects/')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [
+              {
+                id: 'boq-1',
+                lineageId: 'lin-1',
+                itemCode: 'DSR-16.1',
+                description: 'Subgrade preparation',
+                unit: 'SQM',
+                unitRate: 45,
+                qtyUptoPrev: 0,
+                qtyThisPeriod: 10,
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes('/measurements/projects/')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            data: [
+              {
+                id: 'meas-1',
+                boqItemId: 'boq-1',
+                raBillId: null,
+                rfiNumber: 'RFI-001',
+                measurementDate: '2026-12-20',
+                quantity: '10',
+                status: 'VERIFIED',
+                boqItem: { id: 'boq-1', itemCode: 'DSR-16.1', unit: 'SQM', lineageId: 'lin-1' },
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes('/ra-bills')) {
+        return Promise.resolve({ data: { success: true, data: [] } });
+      }
+      return Promise.resolve({ data: { success: true, data: [] } });
+    });
+
+    renderBilling();
+    fireEvent.click(await screen.findByRole('button', { name: /Create RA Bill/i }));
+    await waitFor(() => expect(screen.getByText(/RFI-001/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /Generate RA Bill/i }));
+
+    await waitFor(() => {
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/billing/projects/proj-1/ra-bills',
+        expect.objectContaining({
+          items: [
+            expect.objectContaining({
+              boqItemId: 'boq-1',
+              qtyThisBill: 10,
+              measurementIds: ['meas-1'],
+            }),
+          ],
+        })
+      );
+    });
+  });
 });

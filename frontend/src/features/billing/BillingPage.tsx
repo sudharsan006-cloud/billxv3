@@ -18,12 +18,28 @@ import { FormAlert, StatusBadge } from '../../components/StatusBadge';
 
 interface BoqBillItem {
   id: string;
+  lineageId?: string;
   itemCode: string;
   description: string;
   unit: string;
   unitRate: number;
   qtyUptoPrev: number;
   qtyThisPeriod: number;
+}
+
+interface VerifiedMeasurementRow {
+  id: string;
+  boqItemId: string;
+  raBillId?: string | null;
+  rfiNumber?: string | null;
+  measurementDate: string;
+  quantity: string | number;
+  status: string;
+  description?: string | null;
+  locationFrom?: string | number | null;
+  locationTo?: string | number | null;
+  side?: string | null;
+  boqItem?: { id: string; itemCode: string; unit: string; lineageId?: string };
 }
 
 interface RaBillRow {
@@ -85,6 +101,8 @@ export function BillingPage() {
   const [bills, setBills] = useState<RaBillRow[]>([]);
   const [selectedBill, setSelectedBill] = useState<RaBillRow | null>(null);
   const [boqItems, setBoqItems] = useState<BoqBillItem[]>([]);
+  const [verifiedMeasurements, setVerifiedMeasurements] = useState<VerifiedMeasurementRow[]>([]);
+  const [selectedMeasurementIds, setSelectedMeasurementIds] = useState<Record<string, string[]>>({});
   const [showWizard, setShowWizard] = useState(false);
   const [periodFrom, setPeriodFrom] = useState(new Date().toISOString().slice(0, 10));
   const [periodTo, setPeriodTo] = useState(new Date().toISOString().slice(0, 10));
@@ -98,20 +116,44 @@ export function BillingPage() {
 
   const loadAll = async () => {
     if (!projectId) return;
-    const [bRes, boqRes] = await Promise.all([
+    const [bRes, boqRes, measRes] = await Promise.all([
       api.get(`/billing/projects/${projectId}/ra-bills`),
       api.get(`/boq/projects/${projectId}/items`),
+      can('measurement:read')
+        ? api.get(`/measurements/projects/${projectId}?status=VERIFIED`)
+        : Promise.resolve({ data: { data: [] } }),
     ]);
     const list: RaBillRow[] = bRes.data?.data || [];
+    const boqList: BoqBillItem[] = boqRes.data?.data || [];
+    const measList: VerifiedMeasurementRow[] = (measRes.data?.data || []).filter(
+      (m: VerifiedMeasurementRow) => m.status === 'VERIFIED' && !m.raBillId
+    );
     setBills(list);
-    setBoqItems(boqRes.data?.data || []);
+    setBoqItems(boqList);
+    setVerifiedMeasurements(measList);
 
-    // Pre-populate unbilled verified measurements as suggested quantities
+    // Pre-populate & pre-select unbilled verified measurements per BOQ item (matched by lineageId or boqItemId)
     const defaults: Record<string, string> = {};
-    for (const item of boqRes.data?.data || []) {
-      if (item.qtyThisPeriod > 0) defaults[item.id] = String(item.qtyThisPeriod);
+    const defaultMeasIds: Record<string, string[]> = {};
+    for (const item of boqList) {
+      const matched = measList.filter((m) =>
+        m.boqItem?.lineageId && item.lineageId
+          ? m.boqItem.lineageId === item.lineageId
+          : m.boqItemId === item.id
+      );
+      if (matched.length > 0) {
+        const sum =
+          Math.round(matched.reduce((acc, m) => acc + (Number(m.quantity) || 0), 0) * 10000) / 10000;
+        if (sum > 0) {
+          defaults[item.id] = String(sum);
+          defaultMeasIds[item.id] = matched.map((m) => m.id);
+        }
+      } else if (item.qtyThisPeriod > 0) {
+        defaults[item.id] = String(item.qtyThisPeriod);
+      }
     }
     setQtyInputs(defaults);
+    setSelectedMeasurementIds(defaultMeasIds);
 
     if (list.length > 0 && !selectedBill) {
       openDetail(list[list.length - 1].id);
@@ -158,7 +200,14 @@ export function BillingPage() {
 
     const items = Object.entries(qtyInputs)
       .filter(([, q]) => Number(q) > 0)
-      .map(([boqItemId, q]) => ({ boqItemId, qtyThisBill: Number(q) }));
+      .map(([boqItemId, q]) => {
+        const measIds = selectedMeasurementIds[boqItemId] || [];
+        return {
+          boqItemId,
+          qtyThisBill: Number(q),
+          ...(measIds.length > 0 ? { measurementIds: measIds } : {}),
+        };
+      });
 
     if (items.length === 0) {
       setError('Enter non-zero quantity for at least one BOQ item.');
@@ -342,24 +391,83 @@ export function BillingPage() {
                 </tr>
               </thead>
               <tbody>
-                {boqItems.map((b) => (
-                  <tr key={b.id} className="border-b border-slate-100">
-                    <td className="p-2.5 font-mono text-xs font-bold">{b.itemCode}</td>
-                    <td className="p-2.5 text-xs">{b.description}</td>
-                    <td className="p-2.5 text-right font-mono text-xs">{b.qtyUptoPrev}</td>
-                    <td className="p-2.5 text-right font-mono text-xs text-emerald-800">{b.qtyThisPeriod}</td>
-                    <td className="p-2.5 text-right">
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={qtyInputs[b.id] || ''}
-                        onChange={(e) => setQtyInputs({ ...qtyInputs, [b.id]: e.target.value })}
-                        className="w-28 px-2 py-1 rounded border border-slate-300 text-right font-mono text-sm"
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {boqItems.map((b) => {
+                  const rowMeasurements = verifiedMeasurements.filter((m) =>
+                    m.boqItem?.lineageId && b.lineageId
+                      ? m.boqItem.lineageId === b.lineageId
+                      : m.boqItemId === b.id
+                  );
+                  const checkedIds = selectedMeasurementIds[b.id] || [];
+                  const toggleMeasurement = (meas: VerifiedMeasurementRow) => {
+                    const nextIds = checkedIds.includes(meas.id)
+                      ? checkedIds.filter((id) => id !== meas.id)
+                      : [...checkedIds, meas.id];
+                    const nextSum =
+                      Math.round(
+                        rowMeasurements
+                          .filter((m) => nextIds.includes(m.id))
+                          .reduce((acc, m) => acc + (Number(m.quantity) || 0), 0) * 10000
+                      ) / 10000;
+                    setSelectedMeasurementIds((prev) => ({ ...prev, [b.id]: nextIds }));
+                    setQtyInputs((prev) => ({ ...prev, [b.id]: nextSum > 0 ? String(nextSum) : '' }));
+                  };
+                  return (
+                    <tr key={b.id} className="border-b border-slate-100 align-top">
+                      <td className="p-2.5 font-mono text-xs font-bold">{b.itemCode}</td>
+                      <td className="p-2.5 text-xs">
+                        <div>{b.description}</div>
+                        {rowMeasurements.length > 0 && (
+                          <div className="mt-1.5 space-y-1">
+                            {rowMeasurements.map((m) => (
+                              <label
+                                key={m.id}
+                                className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checkedIds.includes(m.id)}
+                                  onChange={() => toggleMeasurement(m)}
+                                  className="rounded border-slate-300"
+                                />
+                                <span>
+                                  {m.rfiNumber || String(m.measurementDate).slice(0, 10)} ·{' '}
+                                  {Number(m.quantity)} {m.boqItem?.unit || b.unit}
+                                  {m.side ? ` (${m.side})` : ''}
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-right font-mono text-xs">{b.qtyUptoPrev}</td>
+                      <td className="p-2.5 text-right font-mono text-xs text-emerald-800">{b.qtyThisPeriod}</td>
+                      <td className="p-2.5 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={qtyInputs[b.id] || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setQtyInputs({ ...qtyInputs, [b.id]: val });
+                            if (checkedIds.length > 0) {
+                              const checkedSum =
+                                Math.round(
+                                  rowMeasurements
+                                    .filter((m) => checkedIds.includes(m.id))
+                                    .reduce((acc, m) => acc + (Number(m.quantity) || 0), 0) * 10000
+                                ) / 10000;
+                              if (Math.abs((Number(val) || 0) - checkedSum) > 0.0001) {
+                                setSelectedMeasurementIds((prev) => ({ ...prev, [b.id]: [] }));
+                              }
+                            }
+                          }}
+                          className="w-28 px-2 py-1 rounded border border-slate-300 text-right font-mono text-sm"
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

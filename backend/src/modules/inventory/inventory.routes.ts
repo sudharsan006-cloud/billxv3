@@ -19,12 +19,14 @@ import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
 import {
+  computeCompanyPoolSummary,
   computeProjectPoolMaterialSummary,
   computeProjectTransferTotals,
   computeStockSummary,
   computeTaxBreakdown,
   determineGrnQualityStatus,
   normalizeLedgerDelta,
+  resolveAllocatedUnitRate,
 } from './inventoryLedger';
 import { canViewInventoryValuation, isStorekeeperFinancialRedacted } from './inventoryPermissions';
 
@@ -326,6 +328,9 @@ router.get(
       const summary = computeStockSummary(m.stockLedger);
       const reorderLevel = Number(m.reorderLevel);
       const currentStock = isCompanyPool ? poolSummary.remainingQty : summary.currentStock;
+      const effectiveAvgUnitRate =
+        summary.avgUnitRate ||
+        (isCompanyPool ? resolveAllocatedUnitRate(m.stockLedger, projectId) : 0);
       return {
         id: m.id,
         code: m.code,
@@ -344,7 +349,7 @@ router.get(
         reorderLevel,
         boqItem: m.boqItem,
         ...summary,
-        avgUnitRate: redact ? null : summary.avgUnitRate,
+        avgUnitRate: redact ? null : effectiveAvgUnitRate,
         totalIssuedCost: redact ? null : summary.totalIssuedCost,
         totalWastedCost: redact ? null : summary.totalWastedCost,
         ...poolSummary,
@@ -975,12 +980,17 @@ router.post(
     let grnTaxable = 0;
     let grnGst = 0;
     let grnTotal = 0;
+    const itemDiscrepancyNotes: string[] = [];
     const grnItemCreates = body.items.map((item) => {
       const mat = matMap.get(item.materialId)!;
       const calc = computeTaxBreakdown(item.acceptedQty, item.unitRate, item.gstRate, body.taxMode);
       grnTaxable += calc.taxableAmount;
       grnGst += calc.gstAmount;
       grnTotal += calc.totalAmount;
+      const discNote = item.discrepancyNotes?.trim();
+      if (discNote) {
+        itemDiscrepancyNotes.push(`${mat.code}: ${discNote}`);
+      }
       return {
         materialId: item.materialId,
         poItemId: item.poItemId || null,
@@ -999,10 +1009,11 @@ router.post(
         gstAmount: calc.gstAmount,
         totalAmount: calc.totalAmount,
         batchNo: item.batchNo || null,
-        discrepancyNotes: item.discrepancyNotes || null,
         remarks: item.remarks || null,
       };
     });
+    const headerDiscrepancyNotes =
+      itemDiscrepancyNotes.length > 0 ? itemDiscrepancyNotes.join('; ') : null;
 
     const created = await runLockedTransaction(async (tx) => {
       const grn = await tx.goodsReceiptNote.create({
@@ -1024,6 +1035,7 @@ router.post(
           totalAmount: Math.round(grnTotal * 100) / 100,
           status: 'POSTED',
           verifiedById: req.auth!.userId,
+          discrepancyNotes: headerDiscrepancyNotes,
           notes: body.notes || null,
           attachments: body.attachments || undefined,
           items: { create: grnItemCreates },
@@ -1375,7 +1387,31 @@ router.post(
         condUpper !== 'DAMAGED' &&
         condUpper !== 'REJECTED';
 
-      const unitRate = body.unitRate ?? (summary.avgUnitRate || Number(mat.standardRate));
+      let defaultUnitRate = summary.avgUnitRate || Number(mat.standardRate);
+      if (isCompanyPool && movementType === StockMovementType.SITE_RECEIPT) {
+        const allocRate = resolveAllocatedUnitRate(mat.stockLedger, projectId);
+        if (allocRate > 0) {
+          defaultUnitRate = allocRate;
+        } else if (defaultUnitRate === 0) {
+          const centralRows = await tx.materialStockLedger.findMany({
+            where: { materialId: body.materialId, projectId: null },
+            select: {
+              projectId: true,
+              fromProjectId: true,
+              toProjectId: true,
+              movementType: true,
+              quantityDelta: true,
+              unitRate: true,
+              totalCost: true,
+              condition: true,
+              isReversed: true,
+            },
+          });
+          const poolAvg = computeCompanyPoolSummary(centralRows).avgUnitRate;
+          if (poolAvg > 0) defaultUnitRate = poolAvg;
+        }
+      }
+      const unitRate = body.unitRate ?? defaultUnitRate;
       const cost = Math.round(Math.abs(normalizedDelta) * unitRate * 100) / 100;
 
       const createdEntry = await tx.materialStockLedger.create({
@@ -1559,7 +1595,31 @@ router.post(
         const mType = row.movementType as StockMovementType;
         const delta = normalizeLedgerDelta(mType, row.quantity);
         const ss = computeStockSummary(m.stockLedger);
-        const unitRate = row.unitRate ?? (ss.avgUnitRate || Number(m.standardRate));
+        let defaultUnitRate = ss.avgUnitRate || Number(m.standardRate);
+        if (isPool && mType === StockMovementType.SITE_RECEIPT) {
+          const allocRate = resolveAllocatedUnitRate(m.stockLedger, projectId);
+          if (allocRate > 0) {
+            defaultUnitRate = allocRate;
+          } else if (defaultUnitRate === 0) {
+            const centralRows = await tx.materialStockLedger.findMany({
+              where: { materialId: m.id, projectId: null },
+              select: {
+                projectId: true,
+                fromProjectId: true,
+                toProjectId: true,
+                movementType: true,
+                quantityDelta: true,
+                unitRate: true,
+                totalCost: true,
+                condition: true,
+                isReversed: true,
+              },
+            });
+            const poolAvg = computeCompanyPoolSummary(centralRows).avgUnitRate;
+            if (poolAvg > 0) defaultUnitRate = poolAvg;
+          }
+        }
+        const unitRate = row.unitRate ?? defaultUnitRate;
         const totalCost = Math.round(Math.abs(delta) * unitRate * 100) / 100;
         const condUpper = (row.condition || '').toUpperCase();
         const isUsablePoolReturn =
