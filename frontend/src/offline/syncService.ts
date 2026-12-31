@@ -105,25 +105,70 @@ export async function flushOfflineQueue(projectId: string): Promise<{
 export async function resolveConflictMutation(
   clientSyncId: string,
   resolution: 'CLIENT_WINS' | 'SERVER_WINS'
-): Promise<void> {
+): Promise<{ resolved: boolean; reason?: string }> {
   const rec = await offlineDb.mutations.get(clientSyncId);
-  if (!rec) return;
+  if (!rec) return { resolved: false, reason: 'Offline mutation not found.' };
 
   if (resolution === 'SERVER_WINS') {
     await offlineDb.mutations.delete(clientSyncId);
-    return;
+    return { resolved: true };
   }
 
-  await api.post(`/sync/projects/${rec.projectId}/batch`, {
-    mutations: [
-      {
-        clientSyncId: rec.clientSyncId,
-        entityType: rec.entityType,
-        clientUpdatedAt: new Date().toISOString(),
-        conflictResolution: 'CLIENT_WINS',
-        payload: rec.payload,
-      },
-    ],
-  });
-  await offlineDb.mutations.delete(clientSyncId);
+  try {
+    const res = await api.post(`/sync/projects/${rec.projectId}/batch`, {
+      mutations: [
+        {
+          clientSyncId: rec.clientSyncId,
+          entityType: rec.entityType,
+          clientUpdatedAt: new Date().toISOString(),
+          conflictResolution: 'CLIENT_WINS',
+          payload: rec.payload,
+        },
+      ],
+    });
+
+    const { applied = [], deduplicated = [], conflicts = [], errors = [] } = res.data || {};
+    const wasApplied = (applied as Array<{ clientSyncId: string }>).some(
+      (a) => a.clientSyncId === rec.clientSyncId
+    );
+    const wasDeduplicated = (deduplicated as Array<{ clientSyncId: string }>).some(
+      (d) => d.clientSyncId === rec.clientSyncId
+    );
+
+    if (wasApplied || wasDeduplicated) {
+      await offlineDb.mutations.delete(clientSyncId);
+      return { resolved: true };
+    }
+
+    const conflictItem = (
+      conflicts as Array<{ clientSyncId: string; reason?: string; serverRecord?: unknown }>
+    ).find((c) => c.clientSyncId === rec.clientSyncId);
+    const errorItem = (errors as Array<{ clientSyncId: string; error?: string }>).find(
+      (e) => e.clientSyncId === rec.clientSyncId
+    );
+    const reason =
+      errorItem?.error || conflictItem?.reason || 'Server rejected conflict resolution.';
+
+    await offlineDb.mutations.update(clientSyncId, {
+      status: 'CONFLICT',
+      conflictReason: reason,
+      ...(conflictItem?.serverRecord !== undefined
+        ? { serverRecord: conflictItem.serverRecord }
+        : {}),
+    });
+    return { resolved: false, reason };
+  } catch (err: unknown) {
+    const respErr = (err as { response?: { data?: { error?: unknown } } })?.response?.data?.error;
+    const reason =
+      typeof respErr === 'string' && respErr.trim().length > 0
+        ? respErr
+        : err instanceof Error && err.message
+          ? err.message
+          : 'Failed to sync conflict resolution.';
+    await offlineDb.mutations.update(clientSyncId, {
+      status: 'CONFLICT',
+      conflictReason: reason,
+    });
+    return { resolved: false, reason };
+  }
 }

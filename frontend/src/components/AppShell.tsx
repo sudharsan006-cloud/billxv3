@@ -47,6 +47,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [queued, setQueued] = useState<OfflineMutationRecord[]>([]);
+  const [conflictError, setConflictError] = useState('');
   const [projectsList, setProjectsList] = useState<WorkspaceProjectSummary[]>([]);
 
   const urlProjectMatch = location.pathname.match(/^\/projects\/([^/]+)/);
@@ -102,11 +103,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const triggerSync = async () => {
     if (!effectiveProjectId) return;
     try {
+      setConflictError('');
       await flushOfflineQueue(effectiveProjectId);
       refreshQueue();
     } catch {
       // Remain queued until reachable
     }
+  };
+
+  const handleResolveConflict = async (
+    clientSyncId: string,
+    resolution: 'CLIENT_WINS' | 'SERVER_WINS'
+  ) => {
+    setConflictError('');
+    const result = await resolveConflictMutation(clientSyncId, resolution);
+    if (!result.resolved && result.reason) {
+      setConflictError(result.reason);
+    }
+    refreshQueue();
   };
 
   useEffect(() => {
@@ -408,6 +422,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <div className="font-bold text-amber-900 text-sm">
                 Offline Sync Conflicts Detected ({queued.filter((q) => q.status === 'CONFLICT').length})
               </div>
+              {conflictError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-red-50 border border-red-300 text-red-900 text-xs font-medium"
+                >
+                  {conflictError}
+                </div>
+              )}
               {queued
                 .filter((q) => q.status === 'CONFLICT')
                 .map((c) => (
@@ -418,14 +440,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        onClick={() => resolveConflictMutation(c.clientSyncId, 'CLIENT_WINS').then(refreshQueue)}
+                        onClick={() => handleResolveConflict(c.clientSyncId, 'CLIENT_WINS')}
                         className="px-2.5 py-1 rounded bg-amber-600 text-white font-semibold"
                       >
                         Keep Local
                       </button>
                       <button
                         type="button"
-                        onClick={() => resolveConflictMutation(c.clientSyncId, 'SERVER_WINS').then(refreshQueue)}
+                        onClick={() => handleResolveConflict(c.clientSyncId, 'SERVER_WINS')}
                         className="px-2.5 py-1 rounded bg-slate-200 text-slate-900 font-semibold"
                       >
                         Use Server

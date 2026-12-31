@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { ReportStatus, StockMovementType } from '@prisma/client';
+import { AttachmentType, MeasurementStatus, ReportStatus, StockMovementType, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
-import { lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
+import { HttpError, lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize, checkRolePermission, requireProjectScope } from '../../middleware/rbac';
 import {
@@ -20,12 +20,33 @@ const SYNC_ENTITY_PERMISSION: Record<string, Permission> = {
   MANPOWER_LOG: PERMISSIONS.MANPOWER_LOG,
   EQUIPMENT_LOG: PERMISSIONS.FLEET_LOG,
 };
+import {
+  computeMeasurementQuantity,
+  createMeasurementSchema,
+} from '../measurements/measurements.routes';
 import { PREDEFINED_SITE_PHRASES } from '../site-reports/siteReports.routes';
 import {
   computeProjectPoolMaterialSummary,
   computeStockSummary,
   normalizeLedgerDelta,
 } from '../inventory/inventoryLedger';
+
+function parseDsrWorkEntries(raw: unknown) {
+  const rawWorkEntries = Array.isArray(raw) ? raw : [];
+  return rawWorkEntries
+    .filter(
+      (w): w is Record<string, unknown> =>
+        Boolean(w && typeof w === 'object' && typeof (w as Record<string, unknown>).boqItemId === 'string')
+    )
+    .map((w) => ({
+      boqItemId: String(w.boqItemId),
+      quantityDone: Number(w.quantityDone || 0),
+      cycleMinutes:
+        w.cycleMinutes !== undefined && w.cycleMinutes !== null ? Number(w.cycleMinutes) : null,
+      notes: typeof w.notes === 'string' ? w.notes : null,
+    }))
+    .filter((w) => Number.isFinite(w.quantityDone) && w.quantityDone >= 0);
+}
 
 const router = Router();
 
@@ -192,15 +213,77 @@ router.post(
                 clientPayload: m.payload,
               });
             } else if (m.conflictResolution === 'CLIENT_WINS') {
+              if (existing.status === ReportStatus.APPROVED) {
+                errors.push({
+                  clientSyncId: m.clientSyncId,
+                  error: 'Approved Daily Site Reports cannot be modified.',
+                });
+                continue;
+              }
+              if (
+                existing.status === ReportStatus.SUBMITTED &&
+                req.auth!.role === UserRole.SITE_ENGINEER
+              ) {
+                errors.push({
+                  clientSyncId: m.clientSyncId,
+                  error: 'Submitted reports can only be edited by a PM or Admin.',
+                });
+                continue;
+              }
+
               const p = m.payload as Record<string, unknown>;
-              const updated = await prisma.dailySiteReport.update({
-                where: { id: existing.id },
-                data: {
-                  weather: (p.weather as string) || existing.weather,
-                  summaryEn: (p.summaryEn as string) || existing.summaryEn,
-                  summaryTa: (p.summaryTa as string) || existing.summaryTa,
-                  clientUpdatedAt: m.clientUpdatedAt ? new Date(m.clientUpdatedAt) : new Date(),
-                },
+              if (p.workEntries !== undefined && !Array.isArray(p.workEntries)) {
+                errors.push({
+                  clientSyncId: m.clientSyncId,
+                  error: 'workEntries must be an array.',
+                });
+                continue;
+              }
+              const hasWorkEntries = Array.isArray(p.workEntries);
+              const workEntries = hasWorkEntries ? parseDsrWorkEntries(p.workEntries) : [];
+              if (workEntries.length > 0) {
+                const boqCheck = await validateBoqItemsInProject(
+                  projectId,
+                  workEntries.map((w) => w.boqItemId)
+                );
+                if (!boqCheck.valid) {
+                  errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
+                  continue;
+                }
+              }
+
+              const hasPredefinedTags = Array.isArray(p.predefinedTags);
+              const updated = await prisma.$transaction(async (tx) => {
+                if (hasWorkEntries) {
+                  await tx.dailyWorkEntry.deleteMany({
+                    where: { reportId: existing.id, projectId },
+                  });
+                }
+                return tx.dailySiteReport.update({
+                  where: { id: existing.id },
+                  data: {
+                    weather: (p.weather as string) || existing.weather,
+                    summaryEn: (p.summaryEn as string) || existing.summaryEn,
+                    summaryTa: (p.summaryTa as string) || existing.summaryTa,
+                    ...(hasPredefinedTags
+                      ? { predefinedTags: p.predefinedTags as string[] }
+                      : {}),
+                    clientUpdatedAt: m.clientUpdatedAt ? new Date(m.clientUpdatedAt) : new Date(),
+                    ...(hasWorkEntries && workEntries.length > 0
+                      ? {
+                          workEntries: {
+                            create: workEntries.map((w) => ({
+                              projectId,
+                              boqItemId: w.boqItemId,
+                              quantityDone: w.quantityDone,
+                              cycleMinutes: w.cycleMinutes,
+                              notes: w.notes,
+                            })),
+                          },
+                        }
+                      : {}),
+                  },
+                });
               });
               applied.push({ clientSyncId: m.clientSyncId, id: updated.id });
             } else {
@@ -210,20 +293,7 @@ router.post(
           }
 
           const p = m.payload as Record<string, unknown>;
-          const rawWorkEntries = Array.isArray(p.workEntries) ? p.workEntries : [];
-          const workEntries = rawWorkEntries
-            .filter(
-              (w): w is Record<string, unknown> =>
-                Boolean(w && typeof w === 'object' && typeof (w as Record<string, unknown>).boqItemId === 'string')
-            )
-            .map((w) => ({
-              boqItemId: String(w.boqItemId),
-              quantityDone: Number(w.quantityDone || 0),
-              cycleMinutes:
-                w.cycleMinutes !== undefined && w.cycleMinutes !== null ? Number(w.cycleMinutes) : null,
-              notes: typeof w.notes === 'string' ? w.notes : null,
-            }))
-            .filter((w) => Number.isFinite(w.quantityDone) && w.quantityDone >= 0);
+          const workEntries = parseDsrWorkEntries(p.workEntries);
 
           if (workEntries.length > 0) {
             const boqCheck = await validateBoqItemsInProject(
@@ -236,15 +306,52 @@ router.post(
             }
           }
 
+          const reportDateStr = String(p.reportDate || new Date().toISOString().slice(0, 10));
+          const reportDateObj = /^\d{4}-\d{2}-\d{2}$/.test(reportDateStr)
+            ? new Date(`${reportDateStr}T00:00:00.000Z`)
+            : new Date(reportDateStr);
+          if (Number.isNaN(reportDateObj.getTime())) {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Invalid reportDate.' });
+            continue;
+          }
+
+          const targetStatus =
+            p.status === 'DRAFT' ? ReportStatus.DRAFT : ReportStatus.SUBMITTED;
+          const allowDuplicate = Boolean(p.allowDuplicate);
+
+          if (
+            targetStatus === ReportStatus.SUBMITTED &&
+            !allowDuplicate &&
+            m.conflictResolution !== 'CLIENT_WINS'
+          ) {
+            const existingSameDate = await prisma.dailySiteReport.findFirst({
+              where: {
+                projectId,
+                reportDate: reportDateObj,
+                status: { in: [ReportStatus.SUBMITTED, ReportStatus.APPROVED] },
+              },
+            });
+            if (existingSameDate) {
+              conflicts.push({
+                clientSyncId: m.clientSyncId,
+                entityType: 'DSR',
+                reason: `A submitted or approved report already exists for ${reportDateStr.slice(0, 10)}.`,
+                serverRecord: existingSameDate,
+                clientPayload: m.payload,
+              });
+              continue;
+            }
+          }
+
           const created = await prisma.dailySiteReport.create({
             data: {
               projectId,
-              reportDate: new Date(String(p.reportDate || new Date().toISOString().slice(0, 10))),
+              reportDate: reportDateObj,
               weather: (p.weather as string) || null,
               summaryEn: (p.summaryEn as string) || null,
               summaryTa: (p.summaryTa as string) || null,
               predefinedTags: Array.isArray(p.predefinedTags) ? (p.predefinedTags as string[]) : undefined,
-              status: ReportStatus.SUBMITTED,
+              status: targetStatus,
               submittedById: req.auth!.userId,
               clientSyncId: m.clientSyncId,
               clientUpdatedAt: m.clientUpdatedAt ? new Date(m.clientUpdatedAt) : new Date(),
@@ -279,19 +386,33 @@ router.post(
             deduplicated.push({ clientSyncId: m.clientSyncId, id: existing.id });
             continue;
           }
-          const p = m.payload as Record<string, unknown>;
-          if (!p.boqItemId || typeof p.boqItemId !== 'string') {
-            errors.push({ clientSyncId: m.clientSyncId, error: 'Missing BOQ item identifier.' });
+
+          const parsedResult = createMeasurementSchema.safeParse(m.payload);
+          if (!parsedResult.success) {
+            const firstIssue = parsedResult.error.errors[0];
+            const pathLabel = firstIssue?.path.length ? `${firstIssue.path.join('.')}: ` : '';
+            errors.push({
+              clientSyncId: m.clientSyncId,
+              error: firstIssue ? `${pathLabel}${firstIssue.message}` : 'Validation failed',
+            });
             continue;
           }
-          const boqCheck = await validateBoqItemsInProject(projectId, [String(p.boqItemId)]);
+          const measBody = parsedResult.data;
+
+          const measDate = new Date(measBody.measurementDate);
+          if (Number.isNaN(measDate.getTime())) {
+            errors.push({ clientSyncId: m.clientSyncId, error: 'Invalid measurementDate.' });
+            continue;
+          }
+
+          const boqCheck = await validateBoqItemsInProject(projectId, [measBody.boqItemId]);
           if (!boqCheck.valid) {
             errors.push({ clientSyncId: m.clientSyncId, error: boqCheck.error });
             continue;
           }
-          if (p.reportId && typeof p.reportId === 'string') {
+          if (measBody.reportId) {
             const rep = await prisma.dailySiteReport.findFirst({
-              where: { id: p.reportId, projectId },
+              where: { id: measBody.reportId, projectId },
               select: { id: true },
             });
             if (!rep) {
@@ -299,20 +420,73 @@ router.post(
               continue;
             }
           }
+
+          const evidenceInputs = measBody.evidenceAttachments ?? [];
+          if (evidenceInputs.length > 0) {
+            const photoIds = Array.from(new Set(evidenceInputs.map((ev) => ev.attachmentId)));
+            const validPhotos = await prisma.mediaAttachment.findMany({
+              where: {
+                id: { in: photoIds },
+                projectId,
+                attachmentType: AttachmentType.PHOTO,
+              },
+              select: { id: true },
+            });
+            if (validPhotos.length !== photoIds.length) {
+              errors.push({
+                clientSyncId: m.clientSyncId,
+                error: 'One or more evidence photos were not found in this project.',
+              });
+              continue;
+            }
+          }
+
+          const computedQty = computeMeasurementQuantity(measBody);
+          if (computedQty <= 0) {
+            errors.push({
+              clientSyncId: m.clientSyncId,
+              error: 'Computed or provided quantity must be > 0',
+            });
+            continue;
+          }
+
+          const uniqueEvidence = Array.from(
+            new Map(evidenceInputs.map((ev) => [ev.attachmentId, ev])).values()
+          );
+
           const created = await prisma.measurementEntry.create({
             data: {
               projectId,
-              boqItemId: String(p.boqItemId),
-              ...(p.reportId ? { reportId: String(p.reportId) } : {}),
-              measurementDate: new Date(String(p.measurementDate || new Date().toISOString().slice(0, 10))),
-              rfiNumber: (p.rfiNumber as string) || null,
-              nos: p.nos !== undefined ? Number(p.nos) : null,
-              length: p.length !== undefined ? Number(p.length) : null,
-              breadth: p.breadth !== undefined ? Number(p.breadth) : null,
-              depth: p.depth !== undefined ? Number(p.depth) : null,
-              quantity: Number(p.quantity),
+              boqItemId: measBody.boqItemId,
+              reportId: measBody.reportId ?? null,
+              serialNo: measBody.serialNo ?? null,
+              measurementDate: measDate,
+              rfiNumber: measBody.rfiNumber ?? null,
+              description: measBody.description ?? null,
+              locationFrom: measBody.locationFrom ?? null,
+              locationTo: measBody.locationTo ?? null,
+              side: measBody.side ?? null,
+              nos: measBody.nos ?? null,
+              length: measBody.length ?? null,
+              breadth: measBody.breadth ?? null,
+              depth: measBody.depth ?? null,
+              quantity: computedQty,
+              remarks: measBody.remarks ?? null,
+              status: MeasurementStatus.DRAFT,
               createdById: req.auth!.userId,
               clientSyncId: m.clientSyncId,
+              ...(uniqueEvidence.length > 0
+                ? {
+                    photoEvidence: {
+                      create: uniqueEvidence.map((ev) => ({
+                        projectId,
+                        attachmentId: ev.attachmentId,
+                        annotation: ev.annotation ?? null,
+                        attachedById: req.auth!.userId,
+                      })),
+                    },
+                  }
+                : {}),
             },
           });
           applied.push({ clientSyncId: m.clientSyncId, id: created.id });
@@ -530,7 +704,7 @@ router.post(
               id: String(p.equipmentId),
               OR: [{ projectId }, { assignments: { some: { projectId, status: 'ACTIVE' } } }],
             },
-            select: { id: true, hourlyRate: true, status: true, isActive: true },
+            select: { id: true, assetCode: true, hourlyRate: true, status: true, isActive: true },
           });
           if (!eq) {
             errors.push({ clientSyncId: m.clientSyncId, error: 'Equipment not found in project.' });
@@ -554,6 +728,13 @@ router.post(
             errors.push({ clientSyncId: m.clientSyncId, error: 'Combined equipment hours cannot exceed 24.' });
             continue;
           }
+          const fuelMaterialId =
+            typeof p.fuelMaterialId === 'string' && p.fuelMaterialId.trim().length > 0
+              ? p.fuelMaterialId.trim()
+              : null;
+          const fuelLitres = Number(p.fuelLitres || 0);
+          const fuelCost = Number(p.fuelCost || 0);
+          const logDateStr = String(p.logDate || new Date().toISOString().slice(0, 10));
           const computedCost = Math.round(productiveHours * Number(eq.hourlyRate) * 100) / 100;
           const rentalOrOpCost =
             p.rentalOrOpCost !== undefined && Number(p.rentalOrOpCost) > 0
@@ -561,13 +742,60 @@ router.post(
               : computedCost;
           const meterDelta = productiveHours + idleHours;
 
-          const created = await prisma.$transaction(async (tx) => {
+          const created = await runLockedTransaction(async (tx) => {
+            await lockRowForUpdate(tx, 'Equipment', eq.id);
+
+            let fuelMat: {
+              id: string;
+              code: string;
+              name: string;
+              unit: string;
+              standardRate: unknown;
+            } | null = null;
+
+            if (fuelMaterialId && fuelLitres > 0) {
+              await lockRowForUpdate(tx, 'Material', fuelMaterialId);
+              const foundFuelMat = await tx.material.findFirst({
+                where: { id: fuelMaterialId, OR: [{ projectId }, { projectId: null }] },
+                include: {
+                  stockLedger: {
+                    where: { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] },
+                    select: {
+                      projectId: true,
+                      fromProjectId: true,
+                      toProjectId: true,
+                      movementType: true,
+                      quantityDelta: true,
+                      unitRate: true,
+                      totalCost: true,
+                      condition: true,
+                      isReversed: true,
+                    },
+                  },
+                },
+              });
+              if (!foundFuelMat) {
+                throw new HttpError(404, 'Fuel material not found in project inventory.');
+              }
+              const avail =
+                foundFuelMat.projectId === null
+                  ? computeProjectPoolMaterialSummary(foundFuelMat.stockLedger, projectId).remainingQty
+                  : computeStockSummary(foundFuelMat.stockLedger).currentStock;
+              if (fuelLitres > avail + 0.001) {
+                throw new HttpError(
+                  400,
+                  `Insufficient fuel stock for ${foundFuelMat.name}: available ${avail} ${foundFuelMat.unit}, requested ${fuelLitres}.`
+                );
+              }
+              fuelMat = foundFuelMat;
+            }
+
             const log = await tx.equipmentLog.create({
               data: {
                 projectId,
                 equipmentId: String(p.equipmentId),
                 boqItemId: (p.boqItemId as string) || null,
-                logDate: new Date(String(p.logDate || new Date().toISOString().slice(0, 10))),
+                logDate: new Date(logDateStr),
                 productiveHours,
                 idleHours,
                 downtimeHours,
@@ -575,8 +803,8 @@ router.post(
                 tripOrigin: typeof p.tripOrigin === 'string' ? p.tripOrigin : null,
                 tripDestination: typeof p.tripDestination === 'string' ? p.tripDestination : null,
                 tripPurpose: typeof p.tripPurpose === 'string' ? p.tripPurpose : null,
-                fuelLitres: Number(p.fuelLitres || 0),
-                fuelCost: Number(p.fuelCost || 0),
+                fuelLitres,
+                fuelCost,
                 rentalOrOpCost,
                 recordedById: req.auth!.userId,
                 clientSyncId: m.clientSyncId,
@@ -586,6 +814,30 @@ router.post(
               await tx.equipment.update({
                 where: { id: eq.id },
                 data: { currentMeterHours: { increment: meterDelta } },
+              });
+            }
+            if (fuelMat && fuelLitres > 0) {
+              const fuelRate = Number(fuelMat.standardRate);
+              const fuelVal =
+                fuelCost > 0 ? fuelCost : Math.round(fuelLitres * fuelRate * 100) / 100;
+              await tx.materialStockLedger.create({
+                data: {
+                  projectId,
+                  materialId: fuelMat.id,
+                  boqItemId: (p.boqItemId as string) || null,
+                  movementType: StockMovementType.SITE_ISSUE,
+                  quantityDelta: normalizeLedgerDelta(StockMovementType.SITE_ISSUE, fuelLitres),
+                  unitRate: fuelRate,
+                  taxableAmount: fuelVal,
+                  totalCost: fuelVal,
+                  materialCodeSnapshot: fuelMat.code,
+                  materialNameSnapshot: fuelMat.name,
+                  unitSnapshot: fuelMat.unit,
+                  referenceType: 'EQUIPMENT_FUEL',
+                  referenceId: log.id,
+                  remarks: `Fuel consumed by ${eq.assetCode} on ${logDateStr}`,
+                  recordedById: req.auth!.userId,
+                },
               });
             }
             return log;
