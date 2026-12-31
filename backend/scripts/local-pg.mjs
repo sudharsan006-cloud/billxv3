@@ -65,6 +65,15 @@ async function applyMigrations(db) {
         continue;
       }
     }
+    // Preserve compatibility for existing local DBs created prior to migration renumbering in main merge
+    if (
+      (dir === '0006_inventory_enhancement' && applied.has('0004_inventory_enhancement')) ||
+      (dir === '0007_project_contact_fields' && applied.has('0005_project_contact_fields')) ||
+      (dir === '0008_inventory_and_global_masters' && applied.has('0006_inventory_and_global_masters'))
+    ) {
+      await db.query('INSERT INTO _billx_local_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING', [dir]);
+      continue;
+    }
 
     const sqlPath = path.join(MIGRATIONS_DIR, dir, 'migration.sql');
     if (!fs.existsSync(sqlPath)) continue;

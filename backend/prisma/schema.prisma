@@ -19,6 +19,37 @@ enum OrgType {
   VENDOR
 }
 
+enum BusinessPartyType {
+  MAIN_CONTRACTOR
+  SUB_CONTRACTOR
+  OWNER
+  CONSULTANT
+  CUSTOMER
+  SUPPLIER
+}
+
+enum BusinessPartyStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum OrganizationDocumentType {
+  COMPANY_PROSPECTUS
+  MOA
+  AOA
+  COMPANY_REGISTRATION
+  PAN_CARD
+  GST_CERTIFICATE
+  OTHER
+}
+
+enum InvestorDocumentType {
+  COMPANY_PROSPECTUS
+  MOA
+  AOA
+  COMPANY_REGISTRATION
+}
+
 enum UserRole {
   ADMIN
   STOREKEEPER
@@ -245,10 +276,12 @@ model Organization {
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
-  users         User[]
-  contracts     ProjectContract[]
-  allocations   BoqAllocation[]
-  workers       Worker[]
+  users               User[]
+  contracts           ProjectContract[]
+  allocations         BoqAllocation[]
+  workers             Worker[]
+  partyAddressDetails OrganizationAddressDetail[] @relation("TenantOrgParties")
+  tenantInvestors     Investor[]                  @relation("TenantInvestors")
 }
 
 model User {
@@ -277,9 +310,15 @@ model User {
   boqImportBatches    BoqImportBatch[]
   uploadedAttachments MediaAttachment[]          @relation("AttachmentUploader")
   measurementEvidence MeasurementPhotoEvidence[] @relation("EvidenceAttacher")
-  createdMaterials    Material[]                 @relation("MaterialCreator")
-  approvedLedgers     MaterialStockLedger[]      @relation("LedgerApprover")
-  issuedEquipment     EquipmentAssignment[]      @relation("EquipmentIssuer")
+  createdMaterials         Material[]                 @relation("MaterialCreator")
+  approvedLedgers          MaterialStockLedger[]      @relation("LedgerApprover")
+  issuedEquipment          EquipmentAssignment[]      @relation("EquipmentIssuer")
+  createdPartyAddresses    OrganizationAddressDetail[] @relation("PartyCreatedBy")
+  updatedPartyAddresses    OrganizationAddressDetail[] @relation("PartyUpdatedBy")
+  uploadedPartyAttachments OrganizationAddressAttachment[] @relation("PartyAttUploadedBy")
+  createdInvestors         Investor[]                      @relation("InvestorCreatedBy")
+  updatedInvestors         Investor[]                      @relation("InvestorUpdatedBy")
+  uploadedInvestorAttachments InvestorAttachment[]         @relation("InvestorAttUploadedBy")
 
   @@index([organizationId])
 }
@@ -354,13 +393,19 @@ model Project {
   startDate        DateTime?             @db.Date
   endDate          DateTime?             @db.Date
   status           ProjectStatus         @default(PLANNED)
-  description      String?
-  createdById      String?
-  migrationBatchId String?
-  createdAt        DateTime              @default(now())
-  updatedAt        DateTime              @updatedAt
+  description            String?
+  createdById            String?
+  migrationBatchId       String?
+  customerOrgAddressId   String?
+  ownerOrgAddressId      String?
+  contractorOrgAddressId String?
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
 
-  createdBy        User?                 @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy              User?                      @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  customerOrgAddress     OrganizationAddressDetail? @relation("ProjectCustomerParty", fields: [customerOrgAddressId], references: [id], onDelete: SetNull)
+  ownerOrgAddress        OrganizationAddressDetail? @relation("ProjectOwnerParty", fields: [ownerOrgAddressId], references: [id], onDelete: SetNull)
+  contractorOrgAddress   OrganizationAddressDetail? @relation("ProjectContractorParty", fields: [contractorOrgAddressId], references: [id], onDelete: SetNull)
   billingConfig    ProjectBillingConfig?
   members          ProjectMember[]
   contracts        ProjectContract[]
@@ -403,6 +448,10 @@ model Project {
   auditLogs           AuditLog[]
   measurementEvidence MeasurementPhotoEvidence[]
   warehouses          WarehouseLocation[]
+
+  @@index([customerOrgAddressId])
+  @@index([ownerOrgAddressId])
+  @@index([contractorOrgAddressId])
 }
 
 model ProjectBillingConfig {
@@ -447,12 +496,14 @@ model ProjectContract {
   scopeDescription String?
   startDate        DateTime?        @db.Date
   endDate          DateTime?        @db.Date
-  status           ContractStatus   @default(ACTIVE)
+  status           ContractStatus             @default(ACTIVE)
   parentContractId String?
-  createdAt        DateTime         @default(now())
+  partyAddressId   String?
+  createdAt        DateTime                   @default(now())
 
-  project          Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  organization     Organization     @relation(fields: [organizationId], references: [id])
+  project          Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  organization     Organization               @relation(fields: [organizationId], references: [id])
+  partyAddress     OrganizationAddressDetail? @relation("ContractPartyAddress", fields: [partyAddressId], references: [id], onDelete: SetNull)
   parentContract   ProjectContract? @relation("ContractHierarchy", fields: [parentContractId], references: [id])
   subContracts     ProjectContract[] @relation("ContractHierarchy")
   boqVersions      BoqVersion[]
@@ -462,20 +513,65 @@ model ProjectContract {
   raBills          RaBill[]
 
   @@index([projectId, organizationId])
+  @@index([partyAddressId])
 }
 
 model Investor {
-  id           String       @id @default(uuid())
-  name         String       @db.VarChar(200)
-  investorType String       @default("INDIVIDUAL") @db.VarChar(30)
-  contactPhone String?      @db.VarChar(20)
-  contactEmail String?      @db.VarChar(150)
-  panNumber    String?      @db.VarChar(20)
-  userId       String?
-  createdAt    DateTime     @default(now())
+  id                   String               @id @default(uuid())
+  tenantOrganizationId String?
+  name                 String               @db.VarChar(200)
+  organizationName     String?              @db.VarChar(150)
+  investorType         String               @default("INDIVIDUAL") @db.VarChar(30)
+  contactPerson        String?              @db.VarChar(100)
+  contactPhone         String?              @db.VarChar(20)
+  mobileNumber         String?              @db.VarChar(20)
+  contactEmail         String?              @db.VarChar(150)
+  emailAddress         String?              @db.VarChar(120)
+  panNumber            String?              @db.VarChar(20)
+  gstNumber            String?              @db.VarChar(15)
+  addressLine1         String?              @db.VarChar(250)
+  addressLine2City     String?              @db.VarChar(250)
+  state                String?              @db.VarChar(100)
+  country              String?              @default("India") @db.VarChar(80)
+  tdsApplicable        Boolean              @default(false)
+  tdsPercentage        Decimal?             @db.Decimal(5, 2)
+  comments             String?              @db.Text
+  status               String               @default("ACTIVE") @db.VarChar(20)
+  userId               String?
+  createdById          String?
+  updatedById          String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @default(now()) @updatedAt
 
-  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
-  investments  Investment[]
+  tenantOrganization   Organization?        @relation("TenantInvestors", fields: [tenantOrganizationId], references: [id], onDelete: Cascade)
+  user                 User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdBy            User?                @relation("InvestorCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy            User?                @relation("InvestorUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  investments          Investment[]
+  attachments          InvestorAttachment[]
+
+  @@index([tenantOrganizationId, status])
+  @@index([tenantOrganizationId, panNumber])
+  @@index([investorType])
+  @@index([country, state])
+}
+
+model InvestorAttachment {
+  id            String               @id @default(uuid())
+  investorId    String
+  documentType  InvestorDocumentType
+  documentLabel String?              @db.VarChar(150)
+  fileName      String               @db.VarChar(260)
+  mimeType     String               @db.VarChar(120)
+  fileSize     Int
+  storageKey   String               @db.VarChar(500)
+  uploadedById String?
+  uploadedAt   DateTime             @default(now())
+
+  investor     Investor             @relation(fields: [investorId], references: [id], onDelete: Cascade)
+  uploadedBy   User?                @relation("InvestorAttUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([investorId])
 }
 
 model Investment {
@@ -947,20 +1043,23 @@ model RaBill {
   submittedAt        DateTime?
   approvedAt         DateTime?
   paidAt             DateTime?
-  reviewerComment    String?
-  createdById        String?
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  reviewerComment      String?
+  createdById          String?
+  customerOrgAddressId String?
+  createdAt            DateTime                   @default(now())
+  updatedAt            DateTime                   @updatedAt
 
-  project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  contract           ProjectContract    @relation(fields: [contractId], references: [id])
-  boqVersion         BoqVersion?        @relation(fields: [boqVersionId], references: [id], onDelete: SetNull)
-  items              RaBillItem[]
-  measurements       MeasurementEntry[]
-  approvals          RaBillApproval[]
+  project              Project                    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  contract             ProjectContract            @relation(fields: [contractId], references: [id])
+  boqVersion           BoqVersion?                @relation(fields: [boqVersionId], references: [id], onDelete: SetNull)
+  customerOrgAddress   OrganizationAddressDetail? @relation("RaBillCustomerAddress", fields: [customerOrgAddressId], references: [id], onDelete: SetNull)
+  items                RaBillItem[]
+  measurements         MeasurementEntry[]
+  approvals            RaBillApproval[]
 
   @@unique([projectId, contractId, raNumber])
   @@index([projectId, stage])
+  @@index([customerOrgAddressId])
 }
 
 model RaBillItem {
@@ -1094,9 +1193,10 @@ model Location {
 }
 
 model Vendor {
-  id                 String                  @id @default(uuid())
-  projectId          String?
-  vendorCode         String?                 @db.VarChar(50)
+  id                          String                     @id @default(uuid())
+  projectId                   String?
+  organizationAddressDetailId String?
+  vendorCode                  String?                    @db.VarChar(50)
   name               String                  @db.VarChar(200)
   gstNumber          String?                 @db.VarChar(20)
   panNumber          String?                 @db.VarChar(20)
@@ -1125,20 +1225,22 @@ model Vendor {
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @default(now()) @updatedAt
 
-  project           Project?                @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  rateHistory       MaterialRateHistory[]
-  purchaseOrders    PurchaseOrder[]
-  grns              GoodsReceiptNote[]
-  expenses          ProjectExpense[]
-  materialMappings  MaterialVendorMapping[]
-  suppliedEquipment Equipment[]             @relation("EquipmentVendor")
-  workers           Worker[]                @relation("SupplierWorkers")
-  manpowerLogs      ManpowerLog[]           @relation("SupplierManpowerLogs")
-  stockLedger       MaterialStockLedger[]   @relation("SupplierLedgerEntries")
+  project                   Project?                   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  organizationAddressDetail OrganizationAddressDetail? @relation("VendorOrgAddress", fields: [organizationAddressDetailId], references: [id], onDelete: SetNull)
+  rateHistory               MaterialRateHistory[]
+  purchaseOrders            PurchaseOrder[]
+  grns                      GoodsReceiptNote[]
+  expenses                  ProjectExpense[]
+  materialMappings          MaterialVendorMapping[]
+  suppliedEquipment         Equipment[]                @relation("EquipmentVendor")
+  workers                   Worker[]                   @relation("SupplierWorkers")
+  manpowerLogs              ManpowerLog[]              @relation("SupplierManpowerLogs")
+  stockLedger               MaterialStockLedger[]      @relation("SupplierLedgerEntries")
 
   @@index([projectId])
   @@index([name])
   @@index([isActive, vendorType])
+  @@index([organizationAddressDetailId])
 }
 
 model Material {
@@ -1761,4 +1863,70 @@ model MigrationBatch {
   startedAt    DateTime  @default(now())
   completedAt  DateTime?
   rolledBackAt DateTime?
+}
+
+// ============================================================
+// ORGANIZATION ADDRESS DETAIL & COMPLIANCE ATTACHMENTS
+// ============================================================
+
+model OrganizationAddressDetail {
+  id                   String                        @id @default(uuid())
+  tenantOrganizationId String
+  organizationName     String                        @db.VarChar(150)
+  organizationType     BusinessPartyType
+  panNumber            String                        @db.VarChar(10)
+  gstNumber            String?                       @db.VarChar(15)
+  contactPerson        String                        @db.VarChar(100)
+  mobileNumber         String                        @db.VarChar(20)
+  email                String                        @db.VarChar(120)
+  addressLine1         String                        @db.VarChar(250)
+  addressLine2         String?                       @db.VarChar(250)
+  city                 String                        @db.VarChar(100)
+  pincode              String                        @db.VarChar(10)
+  stateCode            String                        @db.VarChar(10)
+  isRetention          Boolean                       @default(false)
+  retentionPct         Decimal?                      @db.Decimal(5, 2)
+  isTds                Boolean                       @default(false)
+  tdsPct               Decimal?                      @db.Decimal(5, 2)
+  comments             String?                       @db.Text
+  status               BusinessPartyStatus           @default(ACTIVE)
+  createdById          String?
+  updatedById          String?
+  createdAt            DateTime                      @default(now())
+  updatedAt            DateTime                      @updatedAt
+
+  tenantOrganization   Organization                  @relation("TenantOrgParties", fields: [tenantOrganizationId], references: [id], onDelete: Cascade)
+  createdBy            User?                         @relation("PartyCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy            User?                         @relation("PartyUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  attachments          OrganizationAddressAttachment[]
+  customerProjects     Project[]                     @relation("ProjectCustomerParty")
+  ownerProjects        Project[]                     @relation("ProjectOwnerParty")
+  contractorProjects   Project[]                     @relation("ProjectContractorParty")
+  contracts            ProjectContract[]             @relation("ContractPartyAddress")
+  raBills              RaBill[]                      @relation("RaBillCustomerAddress")
+  vendors              Vendor[]                      @relation("VendorOrgAddress")
+
+  @@unique([tenantOrganizationId, panNumber, organizationType])
+  @@index([tenantOrganizationId, status, organizationType])
+  @@index([tenantOrganizationId, stateCode])
+  @@index([tenantOrganizationId, panNumber])
+  @@index([organizationName])
+}
+
+model OrganizationAddressAttachment {
+  id                          String                   @id @default(uuid())
+  organizationAddressDetailId String
+  documentType                OrganizationDocumentType
+  documentLabel               String?                  @db.VarChar(150)
+  fileName                    String                   @db.VarChar(260)
+  mimeType                    String                   @db.VarChar(120)
+  fileSizeBytes               Int
+  storageKey                  String                   @db.VarChar(500)
+  uploadedById                String?
+  uploadedAt                  DateTime                 @default(now())
+
+  organizationAddressDetail   OrganizationAddressDetail @relation(fields: [organizationAddressDetailId], references: [id], onDelete: Cascade)
+  uploadedBy                  User?                     @relation("PartyAttUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationAddressDetailId])
 }

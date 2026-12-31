@@ -50,6 +50,7 @@ You can run BillX V3 completely locally using **Node.js 20+** and the built-in e
 ### Option B: Docker Compose / External PostgreSQL 16
 
 1. Start PostgreSQL via `docker compose up -d postgres` (or point `backend/.env` from `backend/.env.example` to your PostgreSQL server on port `5432`).
+   If running the full stack via `docker compose up`, you must export or provide a `.env` file with `JWT_SECRET` and `JWT_REFRESH_SECRET` (minimum 32 random characters each); `docker-compose.yml` rejects startup if either variable is unset.
 2. Run backend setup & start:
    ```bash
    cd backend
@@ -102,6 +103,7 @@ If you already cloned earlier and pulled new commits (including migrations such 
 - `MED-BLD-02` (`BUILDINGS`) — 4 Baseline BOQ items, schedules, sample DSR + work entry
 - `Thuraiyur_001` (`BRIDGES`) — Empty BOQ project for testing fresh BOQ creation
 - Central Warehouse pool stock (`CEM-OPC53`), locations (`WH-CENTRAL`, `SITE-NH45`), 10 Company Lorries (`LOR-001`..`LOR-010`), and sample worker (`WRK-001`)
+- Global Master Data (`Units`, `Categories`, `GST Slabs`, `Warehouses`, `Materials`, `Vendors/Suppliers`, `Material-Vendor Mappings`), plus sample **Organization Address Detail** (`Vaigai Infra Developers Pvt Ltd`, `Kaveri Civil Subcontractors Pvt Ltd`) and **Investor Address Detail** (`Pandiyan Capital Holdings Pvt Ltd`, `Temasek Venture LLP`)
 - Ready-to-upload Excel test files are included under `sample_data/` and workflow walkthroughs under `docs/` (`docs/billx_v3_workflow_diagram.jpg`).
 
 ## Verification Commands

@@ -72,6 +72,7 @@ const warehouseSchema = z.object({
 
 const masterVendorSchema = z.object({
   projectId: z.string().uuid().optional().nullable(),
+  organizationAddressDetailId: z.string().uuid().optional().nullable(),
   vendorCode: z.string().max(50).optional().nullable(),
   name: z.string().min(2).max(200),
   gstNumber: z.string().max(20).optional().nullable(),
@@ -221,6 +222,29 @@ router.patch(
   }
 );
 
+router.delete(
+  '/units/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.unitOfMeasurement.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Unit not found.' });
+      return;
+    }
+    const usedCount = await prisma.material.count({ where: { unit: existing.code } });
+    if (usedCount > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete unit '${existing.code}' because ${usedCount} material(s) use it. Set status to Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.unitOfMeasurement.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: `Deleted unit '${existing.code}'.` });
+  }
+);
+
 router.get('/categories', authenticate, authorizeAny(PERMISSIONS.MASTER_READ, PERMISSIONS.INVENTORY_READ), async (req, res) => {
   const activeOnly = req.query.activeOnly !== 'false';
   const rows = await prisma.materialCategory.findMany({
@@ -269,6 +293,31 @@ router.patch(
       },
     });
     res.json({ success: true, data: updated });
+  }
+);
+
+router.delete(
+  '/categories/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.materialCategory.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Category not found.' });
+      return;
+    }
+    const usedCount = await prisma.material.count({
+      where: { category: { equals: existing.name, mode: 'insensitive' } },
+    });
+    if (usedCount > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete category '${existing.name}' because ${usedCount} material(s) belong to it. Set status to Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.materialCategory.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: `Deleted category '${existing.name}'.` });
   }
 );
 
@@ -340,6 +389,29 @@ router.patch(
       });
     });
     res.json({ success: true, data: updated });
+  }
+);
+
+router.delete(
+  '/gst-slabs/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.gstSlab.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'GST slab not found.' });
+      return;
+    }
+    const usedCount = await prisma.material.count({ where: { gstSlabId: existing.id } });
+    if (usedCount > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete GST slab '${existing.name}' because ${usedCount} material(s) reference it. Set status to Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.gstSlab.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: `Deleted GST slab '${existing.name}'.` });
   }
 );
 
@@ -432,6 +504,42 @@ router.patch(
   }
 );
 
+router.delete(
+  '/warehouses/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.warehouseLocation.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Warehouse not found.' });
+      return;
+    }
+    if (!(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, existing.projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden' });
+      return;
+    }
+    const [matCount, eqCount, ledgerCount, poCount, grnCount] = await Promise.all([
+      prisma.material.count({ where: { defaultWarehouseId: existing.id } }),
+      prisma.equipment.count({ where: { currentWarehouseId: existing.id } }),
+      prisma.materialStockLedger.count({
+        where: { OR: [{ warehouseId: existing.id }, { destinationWarehouseId: existing.id }] },
+      }),
+      prisma.purchaseOrder.count({ where: { warehouseId: existing.id } }),
+      prisma.goodsReceiptNote.count({ where: { warehouseId: existing.id } }),
+    ]);
+    const totalRefs = matCount + eqCount + ledgerCount + poCount + grnCount;
+    if (totalRefs > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete warehouse '${existing.code}' because ${totalRefs} linked master/inventory record(s) reference it. Set status to Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.warehouseLocation.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: `Deleted warehouse '${existing.code}'.` });
+  }
+);
+
 // ============================================================
 // VENDORS MASTER + SEARCH + MATERIAL-VENDOR DEPENDENT SUGGESTIONS
 // ============================================================
@@ -476,6 +584,16 @@ router.get(
       },
       include: {
         project: { select: { id: true, code: true, name: true } },
+        organizationAddressDetail: {
+          select: {
+            id: true,
+            organizationName: true,
+            organizationType: true,
+            panNumber: true,
+            gstNumber: true,
+            status: true,
+          },
+        },
         materialMappings: {
           where: { isActive: true },
           include: { material: { select: { id: true, code: true, name: true, unit: true } } },
@@ -535,6 +653,17 @@ router.post(
       }
     }
 
+    if (body.organizationAddressDetailId) {
+      const linkedOrg = await prisma.organizationAddressDetail.findFirst({
+        where: { id: body.organizationAddressDetailId, tenantOrganizationId: req.auth!.organizationId, status: 'ACTIVE' },
+        select: { id: true },
+      });
+      if (!linkedOrg) {
+        res.status(400).json({ success: false, error: 'Linked active Organization Address Detail record not found.' });
+        return;
+      }
+    }
+
     const composedAddress =
       body.address ||
       [body.addressLine1, body.addressLine2, body.city, body.district, body.state, body.pinCode].filter(Boolean).join(', ') ||
@@ -543,6 +672,7 @@ router.post(
     const created = await prisma.vendor.create({
       data: {
         projectId: body.projectId || null,
+        organizationAddressDetailId: body.organizationAddressDetailId || null,
         vendorCode,
         name: body.name.trim(),
         gstNumber: body.gstNumber?.trim().toUpperCase() || null,
@@ -606,6 +736,7 @@ router.patch(
     const updated = await prisma.vendor.update({
       where: { id: existing.id },
       data: {
+        ...(body.organizationAddressDetailId !== undefined ? { organizationAddressDetailId: body.organizationAddressDetailId } : {}),
         ...(body.vendorCode !== undefined ? { vendorCode: body.vendorCode ? body.vendorCode.trim().toUpperCase() : null } : {}),
         ...(body.name !== undefined ? { name: body.name.trim() } : {}),
         ...(body.gstNumber !== undefined ? { gstNumber: body.gstNumber ? body.gstNumber.trim().toUpperCase() : null } : {}),
@@ -635,6 +766,61 @@ router.patch(
       },
     });
     res.json({ success: true, data: updated });
+  }
+);
+
+router.delete(
+  '/vendors/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.SUPPLIER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.vendor.findUnique({
+      where: { id: req.params.id },
+      include: {
+        _count: {
+          select: {
+            purchaseOrders: true,
+            grns: true,
+            expenses: true,
+            suppliedEquipment: true,
+            workers: true,
+            manpowerLogs: true,
+            stockLedger: true,
+          },
+        },
+      },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Supplier not found.' });
+      return;
+    }
+    if (!(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, existing.projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden' });
+      return;
+    }
+    const c = existing._count;
+    const totalRefs =
+      c.purchaseOrders + c.grns + c.expenses + c.suppliedEquipment + c.workers + c.manpowerLogs + c.stockLedger;
+    if (totalRefs > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete supplier '${existing.name}' because ${totalRefs} transaction/operational record(s) reference it. Mark it Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.vendor.delete({ where: { id: existing.id } });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId: existing.projectId,
+      action: 'MASTER_SUPPLIER_DELETE',
+      resourceType: 'Vendor',
+      resourceId: existing.id,
+      beforeState: { name: existing.name, vendorCode: existing.vendorCode },
+      status: 'SUCCESS',
+      req,
+    });
+    res.json({ success: true, message: `Deleted supplier '${existing.name}'.` });
   }
 );
 
@@ -963,6 +1149,59 @@ router.patch(
     });
 
     res.json({ success: true, data: updated });
+  }
+);
+
+router.delete(
+  '/materials/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.INVENTORY_MASTER_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.material.findUnique({
+      where: { id: req.params.id },
+      include: {
+        _count: {
+          select: {
+            reqItems: true,
+            poItems: true,
+            grnItems: true,
+            stockLedger: true,
+            allocations: true,
+            expenses: true,
+          },
+        },
+      },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Material not found.' });
+      return;
+    }
+    if (!(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, existing.projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden' });
+      return;
+    }
+    const c = existing._count;
+    const totalRefs = c.reqItems + c.poItems + c.grnItems + c.stockLedger + c.allocations + c.expenses;
+    if (totalRefs > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete material '${existing.code}' because ${totalRefs} transaction/ledger record(s) reference it. Mark it Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.material.delete({ where: { id: existing.id } });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId: existing.projectId,
+      action: 'MASTER_MATERIAL_DELETE',
+      resourceType: 'Material',
+      resourceId: existing.id,
+      beforeState: { code: existing.code, name: existing.name },
+      status: 'SUCCESS',
+      req,
+    });
+    res.json({ success: true, message: `Deleted material '${existing.code}'.` });
   }
 );
 
@@ -1304,6 +1543,56 @@ router.patch(
       },
     });
     res.json({ success: true, data: updated });
+  }
+);
+
+router.delete(
+  '/equipment/:id',
+  authenticate,
+  authorizeAny(PERMISSIONS.MASTER_MANAGE, PERMISSIONS.MACHINERY_MANAGE, PERMISSIONS.FLEET_MANAGE),
+  async (req, res) => {
+    const existing = await prisma.equipment.findUnique({
+      where: { id: req.params.id },
+      include: {
+        _count: {
+          select: {
+            assignments: true,
+            logs: true,
+            maintenances: true,
+          },
+        },
+      },
+    });
+    if (!existing) {
+      res.status(404).json({ success: false, error: 'Equipment asset not found.' });
+      return;
+    }
+    if (!(await assertProjectScopeIfSet(req.auth!.userId, req.auth!.role, existing.projectId))) {
+      res.status(403).json({ success: false, error: 'Forbidden' });
+      return;
+    }
+    const c = existing._count;
+    const totalRefs = c.assignments + c.logs + c.maintenances;
+    if (totalRefs > 0) {
+      res.status(409).json({
+        success: false,
+        error: `Cannot delete machinery '${existing.assetCode}' because ${totalRefs} fleet/maintenance record(s) reference it. Mark it Inactive instead.`,
+      });
+      return;
+    }
+    await prisma.equipment.delete({ where: { id: existing.id } });
+    await recordAuditLog({
+      actorId: req.auth!.userId,
+      actorRole: req.auth!.role,
+      projectId: existing.projectId,
+      action: 'MASTER_EQUIPMENT_DELETE',
+      resourceType: 'Equipment',
+      resourceId: existing.id,
+      beforeState: { assetCode: existing.assetCode, name: existing.name },
+      status: 'SUCCESS',
+      req,
+    });
+    res.json({ success: true, message: `Deleted machinery '${existing.assetCode}'.` });
   }
 );
 

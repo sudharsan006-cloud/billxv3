@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { PurchaseOrderStatus, RequisitionStatus, StockMovementType, UserRole } from '@prisma/client';
+import { Prisma, PurchaseOrderStatus, RequisitionStatus, StockMovementType, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { HttpError, lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
@@ -186,7 +186,9 @@ function datesOverlap(aStart: Date, aEnd: Date | null, bStart: Date, bEnd: Date 
 // COMPANY INVENTORY OVERVIEW DASHBOARD
 // ============================================================
 
-router.get('/dashboard', authenticate, authorize(PERMISSIONS.POOL_READ), async (_req, res) => {
+router.get('/dashboard', authenticate, authorize(PERMISSIONS.POOL_READ), async (req, res) => {
+  const canSeeValuation = await canViewInventoryValuation(req.auth!.role);
+  const financialRedacted = isStorekeeperFinancialRedacted(req.auth!.role, canSeeValuation);
   const now = new Date();
   const [materials, equipment, pendingReqs, openPos] = await Promise.all([
     prisma.material.findMany({
@@ -244,17 +246,24 @@ router.get('/dashboard', authenticate, authorize(PERMISSIONS.POOL_READ), async (
     if (sum.companyRemainingQty <= Number(m.reorderLevel)) lowStockCount++;
   }
 
-  const latePoAlerts = openPos.filter((po) => po.expectedDate && new Date(po.expectedDate) < now);
+  const latePoAlertsRaw = openPos.filter((po) => po.expectedDate && new Date(po.expectedDate) < now);
+  const latePoAlerts = financialRedacted
+    ? latePoAlertsRaw.map((po) => ({
+        ...po,
+        totalAmount: null,
+      }))
+    : latePoAlertsRaw;
 
   res.json({
     success: true,
+    financialRedacted,
     data: {
       equipmentSummary,
       equipmentByType: Array.from(byTypeMap.values()),
       materialsSummary: {
         totalSkus: materials.length,
         totalRemainingUnits: Math.round(totalRemainingUnits * 1000) / 1000,
-        totalStockValuation: Math.round(totalStockValuation * 100) / 100,
+        totalStockValuation: financialRedacted ? null : Math.round(totalStockValuation * 100) / 100,
         lowStockCount,
       },
       pendingAllocationsCount: pendingReqs,
@@ -1514,8 +1523,13 @@ router.get(
       return;
     }
 
+    const canSeeValuation = await canViewInventoryValuation(req.auth!.role);
+    const financialRedacted = isStorekeeperFinancialRedacted(req.auth!.role, canSeeValuation);
+    const summary = computeCompanyPoolSummary(material.stockLedger);
+
     res.json({
       success: true,
+      financialRedacted,
       data: {
         material: {
           id: material.id,
@@ -1524,12 +1538,20 @@ router.get(
           nameTa: material.nameTa,
           category: material.category,
           unit: material.unit,
-          standardRate: Number(material.standardRate),
+          standardRate: financialRedacted ? null : Number(material.standardRate),
           reorderLevel: Number(material.reorderLevel),
         },
-        summary: computeCompanyPoolSummary(material.stockLedger),
+        summary: financialRedacted ? { ...summary, avgUnitRate: null } : summary,
         allocations: material.allocations,
-        ledger: material.stockLedger,
+        ledger: financialRedacted
+          ? material.stockLedger.map((r) => ({
+              ...r,
+              unitRate: null,
+              taxableAmount: null,
+              gstAmount: null,
+              totalCost: null,
+            }))
+          : material.stockLedger,
       },
     });
   }
@@ -1621,12 +1643,16 @@ router.post(
         },
       });
 
-      if (found.referenceType === 'GRN' && found.referenceId && tx.goodsReceiptNote) {
+      if (
+        (found.referenceType === 'GRN' || found.referenceType === 'COMPANY_GRN') &&
+        found.referenceId &&
+        tx.goodsReceiptNote
+      ) {
         const grn = await tx.goodsReceiptNote.findUnique({ where: { id: found.referenceId } });
         if (grn) {
           const activeFromSameGrn = await tx.materialStockLedger.count({
             where: {
-              referenceType: 'GRN',
+              referenceType: { in: ['GRN', 'COMPANY_GRN'] },
               referenceId: grn.id,
               isReversed: false,
               id: { not: found.id },
@@ -1713,24 +1739,35 @@ router.get(
     const canViewVal = await canViewInventoryValuation(req.auth!.role);
     const redacted = isStorekeeperFinancialRedacted(req.auth!.role, canViewVal);
 
+    const andConditions: Prisma.MaterialStockLedgerWhereInput[] = [];
+    if (projectId) {
+      andConditions.push({
+        OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }],
+      });
+    }
+    if (warehouseId) {
+      andConditions.push({
+        OR: [{ warehouseId }, { destinationWarehouseId: warehouseId }],
+      });
+    }
+    if (q) {
+      andConditions.push({
+        OR: [
+          { remarks: { contains: q, mode: 'insensitive' } },
+          { voucherNumber: { contains: q, mode: 'insensitive' } },
+          { material: { name: { contains: q, mode: 'insensitive' } } },
+          { material: { code: { contains: q, mode: 'insensitive' } } },
+        ],
+      });
+    }
+
     const rows = await prisma.materialStockLedger.findMany({
       where: {
-        ...(projectId ? { OR: [{ projectId }, { toProjectId: projectId }, { fromProjectId: projectId }] } : {}),
+        ...(andConditions.length > 0 ? { AND: andConditions } : {}),
         ...(materialId ? { materialId } : {}),
-        ...(warehouseId ? { OR: [{ warehouseId }, { destinationWarehouseId: warehouseId }] } : {}),
         ...(movementType ? { movementType: movementType as StockMovementType } : {}),
         ...(dateFrom || dateTo
           ? { occurredAt: { ...(dateFrom ? { gte: dateFrom } : {}), ...(dateTo ? { lte: dateTo } : {}) } }
-          : {}),
-        ...(q
-          ? {
-              OR: [
-                { remarks: { contains: q, mode: 'insensitive' } },
-                { voucherNumber: { contains: q, mode: 'insensitive' } },
-                { material: { name: { contains: q, mode: 'insensitive' } } },
-                { material: { code: { contains: q, mode: 'insensitive' } } },
-              ],
-            }
           : {}),
       },
       orderBy: { occurredAt: 'desc' },

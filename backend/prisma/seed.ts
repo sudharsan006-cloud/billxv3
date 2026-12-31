@@ -1,5 +1,7 @@
 import bcrypt from 'bcryptjs';
 import {
+  BusinessPartyStatus,
+  BusinessPartyType,
   ContractType,
   EquipmentStatus,
   LocationType,
@@ -1012,6 +1014,134 @@ async function seed() {
           preferredRate: mp.preferredRate,
           leadTimeDays: mp.leadTimeDays,
           isPreferred: true,
+        },
+      });
+    }
+  }
+
+  // 8. Organization Address Detail & Investor Address Detail (idempotent sample masters)
+  const sampleOrgParties = [
+    {
+      id: '90000000-0000-0000-0000-000000000001',
+      organizationName: 'Vaigai Infra Developers Pvt Ltd',
+      organizationType: BusinessPartyType.CUSTOMER,
+      panNumber: 'AABCV4512K',
+      gstNumber: '33AABCV4512K1Z5',
+      contactPerson: 'Senthil Nathan',
+      mobileNumber: '+91 9842156780',
+      email: 'billing@vaigaiinfra.in',
+      addressLine1: '42 Bypass Road',
+      addressLine2: 'Vandiyur',
+      city: 'Madurai',
+      pincode: '625020',
+      stateCode: 'TN',
+      isRetention: true,
+      retentionPct: 5,
+      isTds: true,
+      tdsPct: 2,
+      comments: '5% retention held until 12-month defect liability period closes.',
+      status: BusinessPartyStatus.ACTIVE,
+    },
+    {
+      id: '90000000-0000-0000-0000-000000000002',
+      organizationName: 'Kaveri Civil Subcontractors Pvt Ltd',
+      organizationType: BusinessPartyType.SUB_CONTRACTOR,
+      panNumber: 'AABCK7741D',
+      gstNumber: '33AABCK7741D1Z2',
+      contactPerson: 'B. Murugesan',
+      mobileNumber: '+91 9843011223',
+      email: 'projects@kavericivil.in',
+      addressLine1: '18 Industrial Estate',
+      addressLine2: 'Thuvakudi',
+      city: 'Tiruchirappalli',
+      pincode: '620015',
+      stateCode: 'TN',
+      isRetention: false,
+      retentionPct: null,
+      isTds: false,
+      tdsPct: null,
+      comments: 'Road & culvert sub-contracting partner.',
+      status: BusinessPartyStatus.ACTIVE,
+    },
+  ];
+  for (const orgParty of sampleOrgParties) {
+    const existingParty = await prisma.organizationAddressDetail.findFirst({
+      where: {
+        tenantOrganizationId: mainOrg.id,
+        panNumber: orgParty.panNumber,
+        organizationType: orgParty.organizationType,
+      },
+    });
+    if (!existingParty) {
+      await prisma.organizationAddressDetail.create({
+        data: {
+          ...orgParty,
+          tenantOrganizationId: mainOrg.id,
+          createdById: '20000000-0000-0000-0000-000000000001',
+          updatedById: '20000000-0000-0000-0000-000000000001',
+        },
+      });
+    }
+  }
+
+  const sampleInvestors = [
+    {
+      id: '91000000-0000-0000-0000-000000000001',
+      name: 'Pandiyan Capital Holdings Pvt Ltd',
+      organizationName: 'Pandiyan Capital Holdings Pvt Ltd',
+      investorType: 'COMPANY',
+      panNumber: 'AABCP8912K',
+      gstNumber: '33AABCP8912K1Z4',
+      contactPerson: 'Subramanian R',
+      mobileNumber: '+91 9842104455',
+      contactPhone: '+91 9842104455',
+      emailAddress: 'treasury@pandiyancapital.in',
+      contactEmail: 'treasury@pandiyancapital.in',
+      addressLine1: '14 Anna Nagar Main Road',
+      addressLine2City: 'Vandiyur, Madurai - 625020',
+      state: 'Tamil Nadu',
+      country: 'India',
+      tdsApplicable: true,
+      tdsPercentage: 10,
+      comments: 'Tranche-1 equity partner; quarterly interest payout subject to 10% TDS u/s 194A.',
+      status: 'ACTIVE',
+    },
+    {
+      id: '91000000-0000-0000-0000-000000000002',
+      name: 'Temasek Venture LLP',
+      organizationName: 'Temasek Venture LLP',
+      investorType: 'PARTNERSHIP',
+      panNumber: 'AAKFT5508R',
+      gstNumber: null,
+      contactPerson: 'Wei Ming Tan',
+      mobileNumber: '+6591234567',
+      contactPhone: '+6591234567',
+      emailAddress: 'ops@temasek-demo.sg',
+      contactEmail: 'ops@temasek-demo.sg',
+      addressLine1: '8 Marina Boulevard',
+      addressLine2City: 'Marina Bay',
+      state: 'Central Region (Singapore)',
+      country: 'Singapore',
+      tdsApplicable: false,
+      tdsPercentage: null,
+      comments: 'Overseas infrastructure institutional investor.',
+      status: 'ACTIVE',
+    },
+  ];
+  for (const inv of sampleInvestors) {
+    const existingInv = await prisma.investor.findFirst({
+      where: {
+        tenantOrganizationId: mainOrg.id,
+        panNumber: inv.panNumber,
+      },
+    });
+    if (!existingInv) {
+      await prisma.investor.create({
+        data: {
+          ...inv,
+          tenantOrganizationId: mainOrg.id,
+          createdById: '20000000-0000-0000-0000-000000000001',
+          updatedById: '20000000-0000-0000-0000-000000000001',
         },
       });
     }

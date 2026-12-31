@@ -128,6 +128,11 @@
     "periodTo": "Period To",
     "submit": "Submit for Approval",
     "approve": "Approve & Certify",
+    "pmApprove": "PM Approve",
+    "financeApprove": "Finance Approve",
+    "awaitingPmApproval": "Awaiting PM Approval",
+    "pmApprovedAwaitingFinance": "PM Approved — Awaiting Finance Approval",
+    "loadError": "Failed to load RA billing data.",
     "reject": "Return / Reject",
     "comment": "Add Review Comment",
     "recordPayment": "Record Payment",
@@ -221,7 +226,16 @@
   },
   "masters": {
     "title": "Global Master Data",
-    "subtitle": "Central company-level catalog for Units, Categories, GST, Warehouses, Materials, Material–Supplier Mappings, Suppliers & Machinery"
+    "subtitle": "Central company-level catalog for Units, Categories, GST, Warehouses, Materials, Material–Supplier Mappings, Suppliers, Machinery, Organization & Investor Address Detail",
+    "inventoryTab": "Inventory & Procurement Masters",
+    "orgAddressTab": "Organization Address Detail",
+    "investorAddressTab": "Investor Address Detail"
+  },
+  "organizations": {
+    "title": "Organization Address Detail",
+    "breadcrumb": "Masters › Organization Address Detail",
+    "subtitle": "Construction Billing & GST Party Register",
+    "addOrganization": "+ Add Organization"
   },
   "fleet": {
     "title": "Fleet, Machinery & Maintenance",
@@ -265,6 +279,7 @@
     "thinking": "Fetching live data from database...",
     "inputPlaceholder": "Ask about BOQ, RA bills, stock, fleet, EVM...",
     "sendLabel": "Send question",
-    "errorFallback": "Could not fetch answer right now. Please try again."
+    "errorFallback": "Could not fetch answer right now. Please try again.",
+    "externalAiNotice": "Your question is sent to an external AI service"
   }
 }

@@ -154,11 +154,19 @@ interface BoqRef {
 }
 
 interface MaterialHistoryData {
-  material: { code: string; name: string; unit: string };
+  financialRedacted?: boolean;
+  material: { code: string; name: string; unit: string; isCompanyPool?: boolean };
+  summary?: {
+    avgUnitRate?: number | null;
+    totalIssuedCost?: number | null;
+    totalWastedCost?: number | null;
+  };
   ledger: Array<{
     id: string;
     movementType: string;
     quantityDelta: string | number;
+    unitRate?: string | number | null;
+    totalCost?: string | number | null;
     batchNo?: string | null;
     remarks: string | null;
     occurredAt: string;
@@ -806,7 +814,10 @@ export function InventoryPage() {
     setError('');
     try {
       const res = await api.get(`/inventory/projects/${projectId}/materials/${materialId}/history`);
-      setHistoryData(res.data?.data || null);
+      const payload = res.data?.data
+        ? { ...res.data.data, financialRedacted: Boolean(res.data?.financialRedacted) }
+        : null;
+      setHistoryData(payload);
       setHistoryOpen(true);
     } catch {
       setError('Failed to load material movement history.');
@@ -2050,25 +2061,48 @@ export function InventoryPage() {
         subtitle="Project ledger movements"
         onClose={() => setHistoryOpen(false)}
       >
-        {historyData && (
-          <div className="space-y-2 text-xs">
-            {historyData.ledger.map((row) => (
-              <div key={row.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2">
-                <div>
-                  <span className="font-bold">{row.movementType}</span>
-                  {row.batchNo && <span className="ml-2 font-mono text-slate-500">Batch: {row.batchNo}</span>}
-                  <div className="text-slate-600">{row.remarks || '—'}</div>
+        {historyData && (() => {
+          const histRedacted = Boolean(historyData.financialRedacted);
+          const formatCurrency = (val: string | number | null | undefined) => {
+            if (histRedacted) return 'REDACTED';
+            if (val === null || val === undefined || val === '' || Number.isNaN(Number(val))) {
+              return '—';
+            }
+            return `₹${Number(val).toLocaleString('en-IN')}`;
+          };
+          return (
+            <div className="space-y-2 text-xs">
+              {(histRedacted ||
+                (historyData.summary &&
+                  (historyData.summary.avgUnitRate !== undefined ||
+                    historyData.summary.totalIssuedCost !== undefined))) && (
+                <div className="p-2.5 rounded-lg bg-slate-100 border border-slate-200 flex flex-wrap gap-3 text-slate-700 font-medium">
+                  <span>Avg Rate: {formatCurrency(historyData.summary?.avgUnitRate)}</span>
+                  <span>Issued Cost: {formatCurrency(historyData.summary?.totalIssuedCost)}</span>
+                  <span>Wasted Cost: {formatCurrency(historyData.summary?.totalWastedCost)}</span>
                 </div>
-                <div className="text-right">
-                  <div className="font-mono font-bold">
-                    {Number(row.quantityDelta) > 0 ? `+${row.quantityDelta}` : row.quantityDelta} {historyData.material.unit}
+              )}
+              {historyData.ledger.map((row) => (
+                <div key={row.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex justify-between gap-2">
+                  <div>
+                    <span className="font-bold">{row.movementType}</span>
+                    {row.batchNo && <span className="ml-2 font-mono text-slate-500">Batch: {row.batchNo}</span>}
+                    <div className="text-slate-600">{row.remarks || '—'}</div>
                   </div>
-                  <div className="text-slate-500">{String(row.occurredAt).slice(0, 10)}</div>
+                  <div className="text-right">
+                    <div className="font-mono font-bold">
+                      {Number(row.quantityDelta) > 0 ? `+${row.quantityDelta}` : row.quantityDelta} {historyData.material.unit}
+                    </div>
+                    <div className="font-mono text-slate-700">
+                      Rate: {formatCurrency(row.unitRate)} · Cost: {formatCurrency(row.totalCost)}
+                    </div>
+                    <div className="text-slate-500">{String(row.occurredAt).slice(0, 10)}</div>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          );
+        })()}
       </HistoryModal>
     </div>
   );

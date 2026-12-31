@@ -427,3 +427,28 @@ export function computeSparePartStock(
   if (!entries || entries.length === 0) return r2(fallbackStockQty);
   return r2(entries.reduce((sum, e) => sum + (Number(e.quantityDelta) || 0), 0));
 }
+
+/**
+ * Computes the weighted average unit rate of non-reversed pool ALLOCATE entries
+ * targeting the given project so SITE_RECEIPT preserves the allocated valuation.
+ */
+export function resolveAllocatedUnitRate(
+  entries: LedgerEntryLike[],
+  projectId: string
+): number {
+  let allocatedQty = 0;
+  let allocatedVal = 0;
+  for (const e of entries) {
+    if (e.isReversed || e.movementType === 'REVERSAL') continue;
+    if (e.movementType !== 'ALLOCATE') continue;
+    if (e.projectId !== projectId && e.toProjectId !== projectId) continue;
+    const qty = Math.abs(Number(e.quantityDelta) || 0);
+    const rate = Number(e.unitRate || 0);
+    const cost = Math.abs(Number(e.totalCost || 0)) || qty * rate;
+    if (qty > 0 && cost > 0) {
+      allocatedQty += qty;
+      allocatedVal += cost;
+    }
+  }
+  return allocatedQty > 0 ? r2(allocatedVal / allocatedQty) : 0;
+}

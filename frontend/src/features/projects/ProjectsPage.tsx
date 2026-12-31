@@ -17,6 +17,8 @@ import {
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { FormAlert, StatusBadge } from '../../components/StatusBadge';
+import { OrganizationSelector } from '../masters/organization/OrganizationSelector';
+import { OrganizationAddressRecord } from '../masters/organization/organization.types';
 import { PROJECTS_UPDATED_EVENT, ProjectSummary } from '../../types/project';
 
 type ProjectItem = ProjectSummary;
@@ -38,6 +40,12 @@ const INITIAL_FORM = {
   name: '',
   projectType: 'ROADS',
   contractNumber: '',
+  customerOrgAddressId: '',
+  customerOrgLabel: '',
+  ownerOrgAddressId: '',
+  ownerOrgLabel: '',
+  contractorOrgAddressId: '',
+  contractorOrgLabel: '',
   location: '',
   clientName: '',
   projectLead: '',
@@ -72,6 +80,59 @@ export function ProjectsPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [saving, setSaving] = useState(false);
+  const [projectContracts, setProjectContracts] = useState<
+    Array<{
+      id: string;
+      contractNumber: string;
+      contractType: string;
+      contractValue: number;
+      status: string;
+      partyAddress?: { organizationName: string; organizationType: string } | null;
+    }>
+  >([]);
+  const [subContractOrgId, setSubContractOrgId] = useState('');
+  const [subContractOrgLabel, setSubContractOrgLabel] = useState('');
+  const [subContractNumber, setSubContractNumber] = useState('');
+  const [subContractValue, setSubContractValue] = useState('');
+  const [contractMsg, setContractMsg] = useState('');
+
+  useEffect(() => {
+    if (!editingProjectId) {
+      setProjectContracts([]);
+      setContractMsg('');
+      return;
+    }
+    api
+      .get(`/projects/${editingProjectId}/contracts`)
+      .then((res) => setProjectContracts(res.data?.data || []))
+      .catch(() => setProjectContracts([]));
+  }, [editingProjectId]);
+
+  const handleAddSubcontract = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProjectId || !subContractNumber.trim() || !subContractValue) return;
+    setContractMsg('');
+    try {
+      await api.post(`/projects/${editingProjectId}/contracts`, {
+        contractNumber: subContractNumber.trim(),
+        contractType: 'SUBCONTRACT',
+        contractValue: Number(subContractValue),
+        partyAddressId: subContractOrgId || null,
+      });
+      setSubContractOrgId('');
+      setSubContractOrgLabel('');
+      setSubContractNumber('');
+      setSubContractValue('');
+      setContractMsg('Subcontract added cleanly.');
+      const res = await api.get(`/projects/${editingProjectId}/contracts`);
+      setProjectContracts(res.data?.data || []);
+    } catch (err: unknown) {
+      setContractMsg(
+        (err as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+          'Failed to create contract.'
+      );
+    }
+  };
 
   const [form, setForm] = useState(INITIAL_FORM);
 
@@ -120,6 +181,21 @@ export function ProjectsPage() {
       name: p.name || '',
       projectType: p.projectType || 'ROADS',
       contractNumber: p.contractNumber ?? p.workOrderNumber ?? '',
+      customerOrgAddressId:
+        (p as unknown as { customerOrgAddressId?: string | null }).customerOrgAddressId || '',
+      customerOrgLabel:
+        (p as unknown as { customerOrgAddress?: { organizationName?: string } | null })
+          .customerOrgAddress?.organizationName || '',
+      ownerOrgAddressId:
+        (p as unknown as { ownerOrgAddressId?: string | null }).ownerOrgAddressId || '',
+      ownerOrgLabel:
+        (p as unknown as { ownerOrgAddress?: { organizationName?: string } | null })
+          .ownerOrgAddress?.organizationName || '',
+      contractorOrgAddressId:
+        (p as unknown as { contractorOrgAddressId?: string | null }).contractorOrgAddressId || '',
+      contractorOrgLabel:
+        (p as unknown as { contractorOrgAddress?: { organizationName?: string } | null })
+          .contractorOrgAddress?.organizationName || '',
       location: p.location ?? '',
       clientName: p.clientName ?? '',
       projectLead: p.projectLead ?? '',
@@ -163,6 +239,9 @@ export function ProjectsPage() {
       name: form.name.trim(),
       projectType: form.projectType,
       contractNumber: form.contractNumber.trim() || null,
+      customerOrgAddressId: form.customerOrgAddressId || null,
+      ownerOrgAddressId: form.ownerOrgAddressId || null,
+      contractorOrgAddressId: form.contractorOrgAddressId || null,
       location: form.location.trim() || null,
       clientName: form.clientName.trim() || null,
       projectLead: form.projectLead.trim() || null,
@@ -342,6 +421,72 @@ export function ProjectsPage() {
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                 />
               </div>
+            </div>
+
+            <div className="p-3.5 rounded-lg border border-[#DCE3EB] bg-[#F8FAFC] grid grid-cols-1 md:grid-cols-3 gap-3">
+              <OrganizationSelector
+                label="Billing Customer (Organization Master)"
+                placeholder="Select registered Customer..."
+                filterTypes={['CUSTOMER']}
+                valueId={form.customerOrgAddressId}
+                selectedLabel={form.customerOrgLabel}
+                onSelect={(org: OrganizationAddressRecord | null) => {
+                  if (!org) {
+                    setForm((prev) => ({
+                      ...prev,
+                      customerOrgAddressId: '',
+                      customerOrgLabel: '',
+                    }));
+                    return;
+                  }
+                  setForm((prev) => ({
+                    ...prev,
+                    customerOrgAddressId: org.id,
+                    customerOrgLabel: org.organizationName,
+                    clientName: org.organizationName,
+                    projectLead: prev.projectLead || org.contactPerson || '',
+                    contactMobile: prev.contactMobile || org.mobileNumber || '',
+                    contactEmail: prev.contactEmail || org.email || '',
+                    ...(!editingProjectId && org.isRetention && org.retentionPct !== null
+                      ? { retentionPct: String(org.retentionPct) }
+                      : {}),
+                    ...(!editingProjectId && org.isTds && org.tdsPct !== null
+                      ? { tdsPct: String(org.tdsPct) }
+                      : {}),
+                  }));
+                }}
+              />
+
+              <OrganizationSelector
+                label="Project Owner / Authority"
+                placeholder="Select registered Owner..."
+                filterTypes={['OWNER']}
+                valueId={form.ownerOrgAddressId}
+                selectedLabel={form.ownerOrgLabel}
+                onSelect={(org: OrganizationAddressRecord | null) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    ownerOrgAddressId: org?.id || '',
+                    ownerOrgLabel: org?.organizationName || '',
+                    clientName: prev.clientName || org?.organizationName || '',
+                  }));
+                }}
+              />
+
+              <OrganizationSelector
+                label="Main Contractor"
+                placeholder="Select registered Contractor..."
+                filterTypes={['MAIN_CONTRACTOR']}
+                valueId={form.contractorOrgAddressId}
+                selectedLabel={form.contractorOrgLabel}
+                onSelect={(org: OrganizationAddressRecord | null) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    contractorOrgAddressId: org?.id || '',
+                    contractorOrgLabel: org?.organizationName || '',
+                  }));
+                }}
+              />
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -600,6 +745,92 @@ export function ProjectsPage() {
               </button>
             </div>
           </form>
+
+          {editingProjectId && (
+            <div className="mt-5 pt-5 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#173451]">
+                  Project Contracts &amp; Subcontractors ({projectContracts.length})
+                </h3>
+                {contractMsg && (
+                  <span className="text-xs font-semibold text-emerald-700">{contractMsg}</span>
+                )}
+              </div>
+
+              {projectContracts.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                  {projectContracts.map((c) => (
+                    <div
+                      key={c.id}
+                      className="p-2.5 rounded-lg border border-[#DCE3EB] bg-[#F8FAFC] flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <div className="font-mono font-bold text-[#173451]">{c.contractNumber}</div>
+                        <div className="text-[#64748B]">
+                          {c.partyAddress?.organizationName || c.contractType}
+                        </div>
+                      </div>
+                      <div className="font-bold text-slate-900">
+                        ₹{Number(c.contractValue).toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleAddSubcontract} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <div className="md:col-span-5">
+                  <OrganizationSelector
+                    label="Sub Contractor / Party"
+                    placeholder="Select Sub Contractor..."
+                    filterTypes={['SUB_CONTRACTOR', 'MAIN_CONTRACTOR', 'CONSULTANT']}
+                    valueId={subContractOrgId}
+                    selectedLabel={subContractOrgLabel}
+                    onSelect={(org) => {
+                      setSubContractOrgId(org?.id || '');
+                      setSubContractOrgLabel(org?.organizationName || '');
+                    }}
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label htmlFor="subc-num" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Subcontract No *
+                  </label>
+                  <input
+                    id="subc-num"
+                    required
+                    value={subContractNumber}
+                    onChange={(e) => setSubContractNumber(e.target.value)}
+                    placeholder="SUB/2026/01"
+                    className="w-full min-h-[42px] px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label htmlFor="subc-val" className="block text-xs font-semibold text-slate-700 mb-1">
+                    Value (₹) *
+                  </label>
+                  <input
+                    id="subc-val"
+                    type="number"
+                    min="1"
+                    required
+                    value={subContractValue}
+                    onChange={(e) => setSubContractValue(e.target.value)}
+                    placeholder="500000"
+                    className="w-full min-h-[42px] px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    className="w-full min-h-[42px] px-3 py-1.5 rounded-lg bg-[#173451] text-white text-xs font-bold"
+                  >
+                    + Add Contract
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </section>
       )}
 

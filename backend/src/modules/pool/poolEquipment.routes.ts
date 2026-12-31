@@ -935,7 +935,9 @@ router.get(
   '/spare-parts',
   authenticate,
   authorize(PERMISSIONS.POOL_READ),
-  async (_req, res) => {
+  async (req, res) => {
+    const canSeeValuation = await canViewInventoryValuation(req.auth!.role);
+    const financialRedacted = isStorekeeperFinancialRedacted(req.auth!.role, canSeeValuation);
     const parts = await prisma.sparePart.findMany({
       where: { projectId: null },
       orderBy: { partCode: 'asc' },
@@ -943,12 +945,13 @@ router.get(
     });
     res.json({
       success: true,
+      financialRedacted,
       data: parts.map((p) => {
         const liveQty = computeSparePartStock(p.ledger, Number(p.stockQty));
         return {
           ...p,
           stockQty: liveQty,
-          unitCost: Number(p.unitCost),
+          unitCost: financialRedacted ? null : Number(p.unitCost),
           reorderLevel: Number(p.reorderLevel),
           lowStock: liveQty <= Number(p.reorderLevel),
         };

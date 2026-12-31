@@ -86,7 +86,7 @@ interface SparePartRow {
   name: string;
   unit: string;
   stockQty: number;
-  unitCost: number;
+  unitCost: number | null;
   lowStock: boolean;
 }
 
@@ -797,6 +797,11 @@ export function FleetPage() {
                   <div key={sp.id} className="flex justify-between items-center text-sm p-2.5 rounded-lg bg-slate-50">
                     <div>
                       <span className="font-mono font-bold text-xs">{sp.partCode}</span> — {sp.name}
+                      <div className="text-xs text-slate-500">
+                        {financialRedacted || sp.unitCost === null || sp.unitCost === undefined || Number.isNaN(Number(sp.unitCost))
+                          ? 'Unit Cost: REDACTED'
+                          : `Unit Cost: ₹${Number(sp.unitCost).toLocaleString('en-IN')}`}
+                      </div>
                     </div>
                     <StatusBadge label={`${sp.stockQty} ${sp.unit}${sp.lowStock ? ' (LOW)' : ''}`} />
                   </div>
@@ -880,7 +885,10 @@ export function FleetPage() {
                       <span className="font-bold">{m.maintenanceType}</span> · {m.description}
                     </div>
                     <div className="text-right font-mono">
-                      ₹{Number(m.cost).toLocaleString('en-IN')} ({String(m.serviceDate).slice(0, 10)})
+                      {financialRedacted || m.cost === null || m.cost === undefined || Number.isNaN(Number(m.cost))
+                        ? 'REDACTED'
+                        : `₹${Number(m.cost).toLocaleString('en-IN')}`}{' '}
+                      ({String(m.serviceDate).slice(0, 10)})
                     </div>
                   </div>
                 ))}

@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { MeasurementStatus, RaApprovalAction, RaBillStage, UserRole } from '@prisma/client';
 import { prisma } from '../../config/prisma';
+import { HttpError, lockRowForUpdate, runLockedTransaction } from '../../config/dbLocks';
 import { authenticate } from '../../middleware/authenticate';
-import { authorize, ensurePermission, requireProjectScope } from '../../middleware/rbac';
+import { authorize, authorizeAny, checkRolePermission, ensurePermission, requireProjectScope } from '../../middleware/rbac';
 import { recordAuditLog } from '../../middleware/audit';
 import { validate } from '../../middleware/validate';
 import { PERMISSIONS } from '../auth/permissions';
@@ -19,6 +20,7 @@ const router = Router();
 
 const createRaBillSchema = z.object({
   contractId: z.string().uuid().optional(),
+  customerOrgAddressId: z.string().uuid().optional().nullable(),
   raNumber: z.coerce.number().int().positive().optional(),
   raCode: z.string().max(50).optional(),
   billPeriodFrom: z.string(),
@@ -44,7 +46,7 @@ const commentSchema = z.object({
 });
 
 const approveSchema = z.object({
-  certifiedAmount: z.coerce.number().min(0).optional(),
+  certifiedAmount: z.coerce.number().positive().optional(),
   comment: z.string().max(1000).optional(),
 });
 
@@ -182,6 +184,26 @@ router.get(
       orderBy: { raNumber: 'asc' },
       include: {
         contract: { include: { organization: { select: { name: true } } } },
+        approvals: {
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, action: true, actorRole: true, createdAt: true },
+        },
+        customerOrgAddress: {
+          select: {
+            id: true,
+            organizationName: true,
+            gstNumber: true,
+            panNumber: true,
+            stateCode: true,
+            addressLine1: true,
+            city: true,
+            pincode: true,
+            isRetention: true,
+            retentionPct: true,
+            isTds: true,
+            tdsPct: true,
+          },
+        },
         _count: { select: { items: true, measurements: true } },
       },
     });
@@ -210,6 +232,36 @@ router.get(
             contactMobile: true,
             contactEmail: true,
             workOrderNumber: true,
+            customerOrgAddress: {
+              select: {
+                id: true,
+                organizationName: true,
+                gstNumber: true,
+                panNumber: true,
+                stateCode: true,
+                addressLine1: true,
+                addressLine2: true,
+                city: true,
+                pincode: true,
+                isRetention: true,
+                retentionPct: true,
+                isTds: true,
+                tdsPct: true,
+              },
+            },
+          },
+        },
+        customerOrgAddress: {
+          select: {
+            id: true,
+            organizationName: true,
+            gstNumber: true,
+            panNumber: true,
+            stateCode: true,
+            addressLine1: true,
+            addressLine2: true,
+            city: true,
+            pincode: true,
           },
         },
         contract: { include: { organization: true } },
@@ -274,23 +326,6 @@ router.post(
     });
     const boqMap = new Map(boqItemsDb.map((b) => [b.id, b]));
 
-    // Pull cumulative prior quantities across BOQ versions using stable lineageId (excluding rejected bills)
-    const lineageIds = Array.from(new Set(boqItemsDb.map((b) => b.lineageId).filter(Boolean)));
-    const priorItems = await prisma.raBillItem.findMany({
-      where: {
-        projectId,
-        boqItem: { lineageId: { in: lineageIds } },
-        raBill: { stage: { not: RaBillStage.REJECTED } },
-      },
-      select: { boqItemId: true, qtyThisBill: true, boqItem: { select: { lineageId: true } } },
-    });
-
-    const prevMapByLineage = new Map<string, number>();
-    for (const p of priorItems) {
-      const lid = p.boqItem.lineageId;
-      prevMapByLineage.set(lid, (prevMapByLineage.get(lid) ?? 0) + Number(p.qtyThisBill));
-    }
-
     const missingBoq = body.items.find((input) => !boqMap.has(input.boqItemId));
     if (missingBoq) {
       res.status(400).json({
@@ -300,63 +335,147 @@ router.post(
       return;
     }
 
-    const calcLines = body.items.map((input) => {
+    const seenLineages = new Set<string>();
+    for (const input of body.items) {
       const boq = boqMap.get(input.boqItemId)!;
-      return {
-        boqItemId: boq.id,
-        plannedQuantity: Number(boq.plannedQuantity),
-        qtyUptoPrev: prevMapByLineage.get(boq.lineageId) ?? 0,
-        qtyThisBill: input.qtyThisBill,
-        unitRate: input.unitRate ?? Number(boq.unitRate),
-        isNonBoq: boq.isNonBoq,
-      };
-    });
-
-    const allMeasurementIds = Array.from(new Set(body.items.flatMap((i) => i.measurementIds ?? [])));
-    if (allMeasurementIds.length > 0) {
-      const foundMeasurements = await prisma.measurementEntry.findMany({
-        where: { id: { in: allMeasurementIds }, projectId },
-        select: { id: true },
-      });
-      if (foundMeasurements.length !== allMeasurementIds.length) {
+      const lid = boq.lineageId || boq.id;
+      if (seenLineages.has(lid)) {
         res.status(400).json({
           success: false,
-          error: 'One or more linked measurements do not belong to this project.',
+          error: `Duplicate BOQ lineage ${lid} in RA Bill items; combine quantities onto a single line.`,
         });
         return;
       }
+      seenLineages.add(lid);
     }
 
-    const summary = calculateRaBillTotals(calcLines, {
-      taxMode: config?.taxMode ?? 'INTRA_STATE',
-      sgstPct: Number(config?.sgstPct ?? 9),
-      cgstPct: Number(config?.cgstPct ?? 9),
-      igstPct: Number(config?.igstPct ?? 18),
-      retentionPct: Number(config?.retentionPct ?? 5),
-      retentionBase: config?.retentionBase ?? 'GROSS',
-      tdsPct: Number(config?.tdsPct ?? 2),
-      labourCessPct: Number(config?.labourCessPct ?? 1),
-      escalationAmount: config?.escalationEnabled ? body.escalationAmount : 0,
-      extraItemsAmount: body.extraItemsAmount,
-      advanceRecovery: body.advanceRecovery,
-      advanceRecoveryPct: Number(config?.advanceRecoveryPct ?? 0),
-      otherDeductions: body.otherDeductions,
-    });
+    const allMeasurementIds = Array.from(new Set(body.items.flatMap((i) => i.measurementIds ?? [])));
+    const lineageIds = Array.from(new Set(boqItemsDb.map((b) => b.lineageId).filter(Boolean)));
 
-    const lastBill = await prisma.raBill.findFirst({
-      where: { projectId, contractId },
-      orderBy: { raNumber: 'desc' },
-      select: { raNumber: true },
-    });
-    const raNumber = body.raNumber ?? (lastBill?.raNumber ?? 0) + 1;
-    const raCode = body.raCode ?? `RA-${String(raNumber).padStart(2, '0')}`;
+    const created = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'Project', projectId);
 
-    const created = await prisma.$transaction(async (tx) => {
+      if (allMeasurementIds.length > 0) {
+        const foundMeasurements = await tx.measurementEntry.findMany({
+          where: { id: { in: allMeasurementIds }, projectId },
+          select: {
+            id: true,
+            status: true,
+            raBillId: true,
+            boqItem: { select: { id: true, lineageId: true } },
+          },
+        });
+        if (foundMeasurements.length !== allMeasurementIds.length) {
+          throw new HttpError(400, 'One or more linked measurements do not belong to this project.');
+        }
+        const measMap = new Map(foundMeasurements.map((m) => [m.id, m]));
+        for (const input of body.items) {
+          const lineBoq = boqMap.get(input.boqItemId)!;
+          for (const mid of input.measurementIds ?? []) {
+            const meas = measMap.get(mid)!;
+            if (meas.status !== MeasurementStatus.VERIFIED) {
+              throw new HttpError(
+                400,
+                `Measurement ${mid} has status ${meas.status}; only VERIFIED measurements can be billed.`
+              );
+            }
+            if (meas.raBillId !== null) {
+              throw new HttpError(400, `Measurement ${mid} is already billed on an RA Bill.`);
+            }
+            if (lineBoq.lineageId && meas.boqItem?.lineageId !== lineBoq.lineageId) {
+              throw new HttpError(400, `Measurement ${mid} belongs to a different BOQ lineage.`);
+            }
+          }
+        }
+      }
+
+      // Pull cumulative prior quantities & amounts across BOQ versions using stable lineageId (excluding rejected bills)
+      const priorItems =
+        lineageIds.length > 0
+          ? await tx.raBillItem.findMany({
+              where: {
+                projectId,
+                boqItem: { lineageId: { in: lineageIds } },
+                raBill: { stage: { not: RaBillStage.REJECTED } },
+              },
+              select: {
+                boqItemId: true,
+                qtyThisBill: true,
+                amtThisBill: true,
+                boqItem: { select: { lineageId: true } },
+              },
+            })
+          : [];
+
+      const prevQtyByLineage = new Map<string, number>();
+      const prevAmtByLineage = new Map<string, number>();
+      for (const p of priorItems) {
+        const lid = p.boqItem.lineageId;
+        prevQtyByLineage.set(lid, (prevQtyByLineage.get(lid) ?? 0) + Number(p.qtyThisBill));
+        prevAmtByLineage.set(lid, (prevAmtByLineage.get(lid) ?? 0) + Number(p.amtThisBill));
+      }
+
+      const calcLines = body.items.map((input) => {
+        const boq = boqMap.get(input.boqItemId)!;
+        return {
+          boqItemId: boq.id,
+          plannedQuantity: Number(boq.plannedQuantity),
+          qtyUptoPrev: prevQtyByLineage.get(boq.lineageId) ?? 0,
+          amtUptoPrev: prevAmtByLineage.get(boq.lineageId) ?? 0,
+          qtyThisBill: input.qtyThisBill,
+          unitRate: Number(boq.unitRate),
+          isNonBoq: boq.isNonBoq,
+        };
+      });
+
+      const summary = calculateRaBillTotals(calcLines, {
+        taxMode: config?.taxMode ?? 'INTRA_STATE',
+        sgstPct: Number(config?.sgstPct ?? 9),
+        cgstPct: Number(config?.cgstPct ?? 9),
+        igstPct: Number(config?.igstPct ?? 18),
+        retentionPct: Number(config?.retentionPct ?? 5),
+        retentionBase: config?.retentionBase ?? 'GROSS',
+        tdsPct: Number(config?.tdsPct ?? 2),
+        labourCessPct: Number(config?.labourCessPct ?? 1),
+        escalationAmount: config?.escalationEnabled ? body.escalationAmount : 0,
+        extraItemsAmount: body.extraItemsAmount,
+        advanceRecovery: body.advanceRecovery,
+        advanceRecoveryPct: Number(config?.advanceRecoveryPct ?? 0),
+        otherDeductions: body.otherDeductions,
+      });
+
+      const lastBill = await tx.raBill.findFirst({
+        where: { projectId, contractId },
+        orderBy: { raNumber: 'desc' },
+        select: { raNumber: true },
+      });
+      const raNumber = body.raNumber ?? (lastBill?.raNumber ?? 0) + 1;
+      const raCode = body.raCode ?? `RA-${String(raNumber).padStart(2, '0')}`;
+
+      const resolvedCustomerOrgId =
+        body.customerOrgAddressId ??
+        (project as { customerOrgAddressId?: string | null }).customerOrgAddressId ??
+        null;
+      if (body.customerOrgAddressId) {
+        const validCustomer = await tx.organizationAddressDetail.findFirst({
+          where: {
+            id: body.customerOrgAddressId,
+            tenantOrganizationId: req.auth!.organizationId,
+            status: 'ACTIVE',
+          },
+          select: { id: true },
+        });
+        if (!validCustomer) {
+          throw new HttpError(400, 'Selected customer organization is not active in tenant.');
+        }
+      }
+
       const bill = await tx.raBill.create({
         data: {
           projectId,
           contractId,
           boqVersionId: project.boqVersions[0]?.id ?? null,
+          ...(resolvedCustomerOrgId ? { customerOrgAddressId: resolvedCustomerOrgId } : {}),
           raNumber,
           raCode,
           billPeriodFrom: new Date(body.billPeriodFrom),
@@ -408,10 +527,21 @@ router.post(
       });
 
       if (allMeasurementIds.length > 0) {
-        await tx.measurementEntry.updateMany({
-          where: { id: { in: allMeasurementIds }, projectId },
+        const linked = await tx.measurementEntry.updateMany({
+          where: {
+            id: { in: allMeasurementIds },
+            projectId,
+            status: MeasurementStatus.VERIFIED,
+            raBillId: null,
+          },
           data: { raBillId: bill.id, status: MeasurementStatus.BILLED },
         });
+        if (linked.count !== allMeasurementIds.length) {
+          throw new HttpError(
+            409,
+            'One or more measurements changed status while creating the RA Bill.'
+          );
+        }
       }
 
       await recordAuditLog({
@@ -440,19 +570,27 @@ router.post(
   authorize(PERMISSIONS.RA_BILL_SUBMIT),
   requireProjectScope('projectId'),
   async (req, res) => {
-    const bill = await prisma.raBill.findFirst({
+    const existing = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
+      select: { id: true },
     });
-    if (!bill) {
+    if (!existing) {
       res.status(404).json({ success: false, error: 'RA Bill not found' });
       return;
     }
-    if (bill.stage !== RaBillStage.BILLABLE && bill.stage !== RaBillStage.REJECTED) {
-      res.status(400).json({ success: false, error: `Cannot submit from stage ${bill.stage}` });
-      return;
-    }
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'RaBill', existing.id);
+      const bill = await tx.raBill.findFirst({
+        where: { id: existing.id, projectId: req.params.projectId },
+      });
+      if (!bill) {
+        throw new HttpError(404, 'RA Bill not found');
+      }
+      if (bill.stage !== RaBillStage.BILLABLE) {
+        throw new HttpError(400, `Cannot submit from stage ${bill.stage}`);
+      }
+
       const next = await tx.raBill.update({
         where: { id: bill.id },
         data: { stage: RaBillStage.SUBMITTED, submittedAt: new Date() },
@@ -493,16 +631,112 @@ router.post(
     // Enforce server-side authorization
     if (!(await ensurePermission(req, res, perm))) return;
 
-    const bill = await prisma.raBill.findFirst({
+    const adminCanPm =
+      req.auth!.role === UserRole.ADMIN
+        ? await checkRolePermission(req.auth!.role, PERMISSIONS.RA_BILL_PM_APPROVE)
+        : true;
+    const canFinanceApprove = await checkRolePermission(
+      req.auth!.role,
+      PERMISSIONS.RA_BILL_FINANCE_APPROVE
+    );
+
+    const existing = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
+      select: { id: true },
     });
-    if (!bill) {
+    if (!existing) {
       res.status(404).json({ success: false, error: 'RA Bill not found' });
       return;
     }
 
-    const certifiedAmount = req.body.certifiedAmount ?? Number(bill.netPayable);
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'RaBill', existing.id);
+      const bill = await tx.raBill.findFirst({
+        where: { id: existing.id, projectId: req.params.projectId },
+      });
+      if (!bill) {
+        throw new HttpError(404, 'RA Bill not found');
+      }
+      if (bill.stage !== RaBillStage.SUBMITTED) {
+        throw new HttpError(400, `Cannot approve bill from stage ${bill.stage}; must be SUBMITTED.`);
+      }
+
+      const pmApproval = await tx.raBillApproval.findFirst({
+        where: {
+          raBillId: bill.id,
+          action: RaApprovalAction.PM_APPROVE,
+          ...(bill.submittedAt ? { createdAt: { gte: bill.submittedAt } } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      const isPmApproved = Boolean(pmApproval);
+      const isPmStep =
+        req.auth!.role === UserRole.PROJECT_MANAGER ||
+        (req.auth!.role === UserRole.ADMIN && !isPmApproved);
+
+      if (isPmStep) {
+        if (!adminCanPm) {
+          throw new HttpError(403, `Forbidden: missing permission '${PERMISSIONS.RA_BILL_PM_APPROVE}'`);
+        }
+        if (isPmApproved) {
+          throw new HttpError(400, 'PM has already approved this RA Bill.');
+        }
+
+        const next =
+          req.body.comment !== undefined
+            ? await tx.raBill.update({
+                where: { id: bill.id },
+                data: { reviewerComment: req.body.comment },
+              })
+            : bill;
+
+        await tx.raBillApproval.create({
+          data: {
+            projectId: req.params.projectId,
+            raBillId: bill.id,
+            actorId: req.auth!.userId,
+            actorRole: req.auth!.role,
+            fromStage: RaBillStage.SUBMITTED,
+            toStage: RaBillStage.SUBMITTED,
+            action: RaApprovalAction.PM_APPROVE,
+            comment: req.body.comment ?? null,
+          },
+        });
+        await recordAuditLog({
+          actorId: req.auth!.userId,
+          actorRole: req.auth!.role,
+          action: 'RA_BILL_PM_APPROVED',
+          resourceType: 'RaBill',
+          resourceId: bill.id,
+          projectId: req.params.projectId,
+          beforeState: { stage: bill.stage },
+          afterState: { stage: RaBillStage.SUBMITTED, pmApproved: true },
+          req,
+          tx,
+        });
+        return next;
+      }
+
+      if (!canFinanceApprove) {
+        throw new HttpError(
+          403,
+          `Forbidden: missing permission '${PERMISSIONS.RA_BILL_FINANCE_APPROVE}'`
+        );
+      }
+
+      if (!isPmApproved) {
+        throw new HttpError(400, 'PM approval is required before Finance approval.');
+      }
+
+      const netPayable = Number(bill.netPayable);
+      const certifiedAmount = req.body.certifiedAmount ?? netPayable;
+      if (Math.round(certifiedAmount * 100) > Math.round(netPayable * 100)) {
+        throw new HttpError(
+          400,
+          `Certified amount (${certifiedAmount}) cannot exceed net payable (${netPayable}).`
+        );
+      }
+
       const next = await tx.raBill.update({
         where: { id: bill.id },
         data: {
@@ -520,7 +754,7 @@ router.post(
           actorRole: req.auth!.role,
           fromStage: bill.stage,
           toStage: RaBillStage.APPROVED,
-          action: isFinanceOrInvestor ? RaApprovalAction.FINANCE_APPROVE : RaApprovalAction.PM_APPROVE,
+          action: RaApprovalAction.FINANCE_APPROVE,
           comment: req.body.comment ?? null,
           amount: certifiedAmount,
         },
@@ -580,22 +814,38 @@ router.post(
 router.post(
   '/projects/:projectId/ra-bills/:raBillId/reject',
   authenticate,
-  authorize(PERMISSIONS.RA_BILL_COMMENT),
+  authorizeAny(PERMISSIONS.RA_BILL_PM_APPROVE, PERMISSIONS.RA_BILL_FINANCE_APPROVE),
   requireProjectScope('projectId'),
   validate({ body: commentSchema }),
   async (req, res) => {
-    const bill = await prisma.raBill.findFirst({
+    const existing = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
+      select: { id: true },
     });
-    if (!bill) {
+    if (!existing) {
       res.status(404).json({ success: false, error: 'RA Bill not found' });
       return;
     }
 
-    const updated = await prisma.$transaction(async (tx) => {
+    const updated = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'RaBill', existing.id);
+      const bill = await tx.raBill.findFirst({
+        where: { id: existing.id, projectId: req.params.projectId },
+      });
+      if (!bill) {
+        throw new HttpError(404, 'RA Bill not found');
+      }
+      if (bill.stage !== RaBillStage.SUBMITTED) {
+        throw new HttpError(400, `Cannot reject from stage ${bill.stage}; must be SUBMITTED.`);
+      }
+
       const next = await tx.raBill.update({
         where: { id: bill.id },
         data: { stage: RaBillStage.REJECTED, reviewerComment: req.body.comment },
+      });
+      await tx.measurementEntry.updateMany({
+        where: { raBillId: bill.id, projectId: req.params.projectId },
+        data: { status: MeasurementStatus.VERIFIED, raBillId: null },
       });
       await tx.raBillApproval.create({
         data: {
@@ -635,19 +885,52 @@ router.post(
   requireProjectScope('projectId'),
   validate({ body: paymentSchema }),
   async (req, res) => {
-    const bill = await prisma.raBill.findFirst({
+    const existing = await prisma.raBill.findFirst({
       where: { id: req.params.raBillId, projectId: req.params.projectId },
+      select: { id: true },
     });
-    if (!bill) {
+    if (!existing) {
       res.status(404).json({ success: false, error: 'RA Bill not found' });
       return;
     }
 
-    const totalPaid = Number(bill.paidAmount) + req.body.paymentAmount;
-    const targetAmt = Number(bill.certifiedAmount) > 0 ? Number(bill.certifiedAmount) : Number(bill.netPayable);
-    const nextStage = totalPaid >= targetAmt ? RaBillStage.PAID : RaBillStage.PARTIALLY_PAID;
+    const updated = await runLockedTransaction(async (tx) => {
+      await lockRowForUpdate(tx, 'RaBill', existing.id);
+      const bill = await tx.raBill.findFirst({
+        where: { id: existing.id, projectId: req.params.projectId },
+      });
+      if (!bill) {
+        throw new HttpError(404, 'RA Bill not found');
+      }
+      if (bill.stage !== RaBillStage.APPROVED && bill.stage !== RaBillStage.PARTIALLY_PAID) {
+        throw new HttpError(
+          400,
+          `Cannot record payment from stage ${bill.stage}; must be APPROVED or PARTIALLY_PAID.`
+        );
+      }
 
-    const updated = await prisma.$transaction(async (tx) => {
+      const alreadyPaid = Number(bill.paidAmount);
+      const targetAmt =
+        Number(bill.certifiedAmount) > 0
+          ? Number(bill.certifiedAmount)
+          : Number(bill.netPayable);
+      const unpaidBalance = targetAmt - alreadyPaid;
+      if (req.body.paymentAmount > unpaidBalance + 0.01) {
+        throw new HttpError(
+          400,
+          `Payment amount (${req.body.paymentAmount}) exceeds remaining unpaid balance (${Math.round(Math.max(0, unpaidBalance) * 100) / 100}).`
+        );
+      }
+
+      const totalPaid = Math.min(
+        targetAmt,
+        Math.round((alreadyPaid + req.body.paymentAmount) * 100) / 100
+      );
+      const nextStage =
+        Math.round(totalPaid * 100) >= Math.round(targetAmt * 100)
+          ? RaBillStage.PAID
+          : RaBillStage.PARTIALLY_PAID;
+
       const next = await tx.raBill.update({
         where: { id: bill.id },
         data: {
@@ -676,7 +959,7 @@ router.post(
         resourceType: 'RaBill',
         resourceId: bill.id,
         projectId: req.params.projectId,
-        beforeState: { paidAmount: Number(bill.paidAmount), stage: bill.stage },
+        beforeState: { paidAmount: alreadyPaid, stage: bill.stage },
         afterState: { paidAmount: totalPaid, stage: nextStage },
         req,
         tx,
